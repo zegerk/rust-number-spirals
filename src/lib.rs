@@ -1,192 +1,370 @@
-#![cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-use std::f64::consts::PI;
-use primal::Sieve;
+mod colors;
+mod layout;
+mod raster;
+use colors::COMPOSITE;
+pub use colors::{palette, Scheme};
+use layout::Geometry;
+pub use layout::Layout;
+pub use raster::{Points, Raster};
 
-use serde::{Deserialize, Serialize};
+// The WebAssembly memory, for views of Points and Raster::image without a copy.
+#[wasm_bindgen]
+pub fn wasm_memory() -> JsValue {
+    wasm_bindgen::memory()
+}
 
-#[derive(Serialize, Deserialize)]
-struct SieveNumber {
+// Count distinct prime factors, except that a pure prime power uses its exponent.
+fn factor_counts(limit: usize) -> Vec<u8> {
+    let mut counts = vec![0; limit + 1];
+    for prime in 2..=limit {
+        if counts[prime] != 0 {
+            continue;
+        }
+        for count in counts[prime..].iter_mut().step_by(prime) {
+            *count += 1;
+        }
+        let mut power = prime;
+        let mut exponent = 1;
+        while let Some(next) = power.checked_mul(prime).filter(|&p| p <= limit) {
+            exponent += 1;
+            counts[next] = exponent;
+            power = next;
+        }
+    }
+    counts
+}
+
+const MERSENNE: usize = 1;
+const TWIN: usize = 2;
+const GERMAIN: usize = 4;
+const SAFE: usize = 8;
+
+fn prime_flags(i: usize, counts: &[u8]) -> usize {
+    let mut flags = 0;
+    if (i - 1).is_power_of_two() {
+        flags |= MERSENNE;
+    }
+    if counts[i + 2] == 1 {
+        flags |= TWIN;
+    }
+    if counts[2 * i + 1] == 1 {
+        flags |= GERMAIN;
+    }
+    if counts[(i - 1) / 2] == 1 {
+        flags |= SAFE;
+    }
+    flags
+}
+
+// Everything after the number in a circle is shared by dots with the same properties. The fill is
+// the classic light color for standalone SVG; the page recolors circles through their
+// color-<key> class.
+fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
+    let prime = divisors == 1;
+    let mersenne = flags & MERSENNE != 0;
+    let twin = flags & TWIN != 0;
+    let germain = flags & GERMAIN != 0;
+    let safe = flags & SAFE != 0;
+    let color = u32::from_be_bytes(colors::classic(divisors, flags));
+    let kind = if prime { "prime" } else { "composite" };
+    let style = if prime { flags as u8 } else { COMPOSITE };
+    let key = format!("color-{}", colors::key(style, divisors));
+    let classes = [
+        "spiral-number",
+        kind,
+        if mersenne { "mersenne" } else { "" },
+        if twin { "twin" } else { "" },
+        if germain { "germain" } else { "" },
+        if safe { "safe" } else { "" },
+        &key,
+    ]
+    .into_iter()
+    .filter(|class| !class.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    let data = format!(
+        r#","divisors":{divisors},"is_prime":{prime},"is_mersenne":{mersenne},"is_twin":{twin},"is_germain":{germain},"is_safe":{safe}}}"#
+    );
+    format!(
+        r##"{data}' class="{classes}" fill="#{color:08x}" onclick="handleCircleClick(evt)" r="{radius}"/>
+</g>"##
+    )
+}
+
+const ROOT: &str = r#"<svg id="prime-numbers-svg" overflow="auto" viewBox="0 0 4096 4096" xmlns="http://www.w3.org/2000/svg""#;
+const RES: f64 = 4096.0;
+
+struct Dot {
+    x: f64,
+    y: f64,
     number: usize,
-    divisors: usize,
-    is_prime: bool,
-    is_mersenne: bool,
-    is_twin: bool,
-    is_germain: bool,
-    is_safe: bool,
-}
-
-/*
- * Return the count of unique factors
- */ 
-fn factor_count_sieve(n: usize) -> Vec<usize> {
-  let sieve = Sieve::new(n);
-  let mut factors = vec![0; n + 1];
-
-  for i in 2..=n {
-      if factors[i] == 0 {
-          let prime_factors = sieve.factor(i).unwrap();
-          factors[i] = prime_factors.len();
-
-          /*
-           * Take powers of primes into account
-           */
-          if factors[i] == 1 {
-            factors[i] = prime_factors[0].1;
-          }
-      }
-  }
-
-  factors
-}
-
-fn draw_number(document: svg::Document, res: usize, n:usize, i: usize, sieve: &Vec<usize>) -> svg::Document {
-
-  let pi2 = 2.0 * PI;
-  let half_size = res as f64 / 2.0;
-  let base_scale = (res as f64 / 2.2) / ((n as f64).sqrt() + 1.0);
-
-  let r = (i as f64).sqrt();
-  let theta = r * pi2;
-  let x = theta.cos() * r * base_scale + half_size;
-  let y = (-theta.sin()) * r * base_scale + half_size;
-
-  /*
-   * Number properties
-   */
-  let divisors = sieve[i];
-  let mut mersenne = false;
-  let mut twin = false;
-  let mut germain = false;
-  let mut safe = false;
-
-  // Compute the area of the whole circle of dots, divide by the amount of numbers and
-  // compute the radius of a single circle
-  let radius = ((res as f64).powf(2.0) / (n as f64)).sqrt() / 2.0;
-
-  /*
-   * The primes have color scheme, the non primes are gray
-   */
-  let color = if divisors == 1 {
-    
-    mersenne = ((i - 1) & ((i - 1) - 1)) == 0;
-    twin = sieve.len() > i + 2 && sieve[i+2] == 1;
-    germain = sieve.len() > 2 * i + 1 && sieve[2 * i + 1] == 1;
-    safe = (i - 1) / 2 > 0 && sieve[(i - 1) / 2] == 1;
-
-    let red = 128u8.wrapping_add(((germain as u8) << 5) + ((safe as u8) << 5));
-    let blue = (mersenne as u8) << 7;
-    let green = (twin as u8) << 7;
- 
-    format!("#{:0>2x}{:0>2x}{:0>2x}{:0>2x}", red, green, blue, 255)
-  } else {
-    format!("#{:0>2x}{:0>2x}{:0>2x}{:0>2x}", 128, 128, 128, (32 * divisors - 1) as u8)
-  };
-
-  let sieve_number = SieveNumber {
-    number: i,
-    divisors: divisors,
-    is_prime: divisors == 1,
-    is_mersenne: mersenne,
-    is_twin: twin,
-    is_germain: germain,
-    is_safe: safe,
-  };  
-
-  let circle_class = 
-    vec![
-      "spiral-number",
-      if divisors == 1 { "prime" } else { "composite" },
-      if mersenne { "mersenne" } else { "" },
-      if twin { "twin" } else { "" },
-      if germain { "germain" } else { "" },
-      if safe { "safe" } else { "" },
-    ].join(" ");
-
-
-  let sieve_number_json = match serde_json::to_string(&sieve_number) {
-    Ok(json) => json,
-    Err(_) => "".to_string()
-  };
-
-  let circle = svg::node::element::Circle::new()
-      .set("cx", x)
-      .set("cy", y)
-      .set("r", radius)
-      .set("fill", color)
-      // Store the details for the number in a json array so we can use it on the frontend
-      .set("number-data", sieve_number_json)
-      .set("class", circle_class)
-      .set("onclick", "handleCircleClick(evt)")
-      ;
-
-  let text = svg::node::element::Text::new()
-      .set("x", x)
-      .set("y", y + radius / 6.0) // Adjusted to vertically center the text
-      .set("font-size", radius / 3.0)
-      .set("text-anchor", "middle")
-      .set("fill", "white")
-      .set("class", "spiral-text")
-      .add(svg::node::Text::new(i.to_string()))
-      ;
-
-  /* 
-   * Add a number to the node make it really slow to visualize 
-   */
-  let group = svg::node::element::Group::new()
-      .add(circle)
-      //.add(text)
-      ;
-
-  document.add(group)
-}
-
-
-fn render(res: usize, n: usize) -> svg::Document {
-  let mut document = svg::Document::new()
-    .set("viewBox", (0, 0, res, res))
-    .set("overflow", "auto")
-    .set("id", "prime-numbers-svg");
-
-  /*
-   * We check for germain primes, so we need a bigger sieve 
-   */ 
-  let sieve = factor_count_sieve(2 * n + 1);
-
-  /*
-   * First draw the none prime numbers, SVG does not have Z index, if 
-   * the prime numbers have to overlap the other numbers they have to be
-   * drawn last
-   */
-  for j in 0..n {
-      let strength = sieve[j + 1] as u32;
-
-      if strength > 1 {
-          document = draw_number(document, res, n, j + 1, &sieve);
-      }
-  }
-
-  // Draw prime numbers
-  for j in 0..n {
-      let strength = sieve[j + 1] as u32;
-
-      if strength == 1 {
-          document = draw_number(document, res, n, j + 1, &sieve);
-      }
-  }
-
-  document
+    divisors: u8,
+    flags: usize,
 }
 
 #[wasm_bindgen]
-pub fn generate_svg(n: u32) -> String {
+pub struct Spiral {
+    counts: Vec<u8>,
+    geometry: Geometry,
+    radius: f64,
+    prime_suffixes: [Option<String>; 16],
+    composite_suffixes: Vec<String>,
+    n: usize,
+    next: usize,
+    primes: bool,
+    remaining: usize,
+}
 
-    let n = n as usize;
+#[wasm_bindgen]
+impl Spiral {
+    #[wasm_bindgen(constructor)]
+    pub fn new(n: u32, layout: Layout) -> Self {
+        let n = n as usize;
+        // Germain classification reads up to 2*n + 1, inclusive.
+        let len = n
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(2))
+            .expect("sieve size overflow");
+        let geometry = Geometry::new(layout, n);
+        let radius = geometry.radius;
+        Self {
+            counts: factor_counts(len - 1),
+            geometry,
+            radius,
+            prime_suffixes: Default::default(),
+            composite_suffixes: (2..=n.max(1).ilog2() as u8)
+                .map(|divisors| circle_suffix(divisors, 0, radius))
+                .collect(),
+            n,
+            next: 2,
+            primes: false,
+            remaining: n.saturating_sub(1),
+        }
+    }
 
-    // This is the "resolution", but this has no actual impact on vector drawings :)
-    let res = 4096; 
-    let document = render(res, n);
+    #[wasm_bindgen(getter)]
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
 
-    format!("{}", document)
+    #[wasm_bindgen(getter)]
+    pub fn radius(&self) -> f64 {
+        self.radius
+    }
+
+    // Append canvas records: f32 x/y, u32 number, [style, divisors, 0, 0]. Prime styles are the
+    // four flag bits; style 16 is composite. Raster::draw looks colors up in the palette.
+    pub fn next_points(&mut self, points: &mut Points, max_dots: usize) {
+        let count = max_dots.min(self.remaining);
+        points.words.reserve(count * raster::WORDS);
+        for _ in 0..count {
+            let dot = self.next_dot();
+            let style = if dot.divisors == 1 {
+                dot.flags as u8
+            } else {
+                COMPOSITE
+            };
+            points.words.extend_from_slice(&[
+                (dot.x as f32).to_bits(),
+                (dot.y as f32).to_bits(),
+                dot.number as u32,
+                u32::from_le_bytes([style, dot.divisors, 0, 0]),
+            ]);
+        }
+    }
+
+    pub fn next_batch(&mut self, max_dots: usize) -> String {
+        let count = max_dots.min(self.remaining);
+        let mut svg = String::with_capacity(count.checked_mul(320).expect("SVG size overflow"));
+        self.append_dots(&mut svg, count);
+        svg
+    }
+}
+
+impl Spiral {
+    fn next_dot(&mut self) -> Dot {
+        loop {
+            // SVG uses document order for stacking: resume with primes after composites.
+            if self.next > self.n {
+                self.primes = true;
+                self.next = 2;
+            }
+            let i = self.next;
+            self.next += 1;
+            let divisors = self.counts[i];
+            if (divisors == 1) != self.primes {
+                continue;
+            }
+            let [x, y] = self.geometry.position(i);
+            self.remaining -= 1;
+            return Dot {
+                x,
+                y,
+                number: i,
+                divisors,
+                flags: if self.primes {
+                    prime_flags(i, &self.counts)
+                } else {
+                    0
+                },
+            };
+        }
+    }
+
+    fn append_dots(&mut self, svg: &mut String, count: usize) {
+        let mut coord = zmij::Buffer::new();
+        let mut number = itoa::Buffer::new();
+        for _ in 0..count {
+            let dot = self.next_dot();
+            let suffix = if dot.divisors == 1 {
+                self.prime_suffixes[dot.flags]
+                    .get_or_insert_with(|| circle_suffix(1, dot.flags, self.radius))
+            } else {
+                &self.composite_suffixes[(dot.divisors - 2) as usize]
+            };
+            svg.push_str("\n<g>\n<circle cx=\"");
+            svg.push_str(coord.format_finite(dot.x));
+            svg.push_str("\" cy=\"");
+            svg.push_str(coord.format_finite(dot.y));
+            svg.push_str("\" number-data='{\"number\":");
+            svg.push_str(number.format(dot.number));
+            svg.push_str(suffix);
+        }
+    }
+}
+
+#[wasm_bindgen]
+pub fn generate_svg(n: u32, layout: Layout) -> String {
+    if n < 2 {
+        return format!("{ROOT}/>");
+    }
+    let mut svg = String::with_capacity((n as usize).checked_mul(320).expect("SVG size overflow"));
+    let mut spiral = Spiral::new(n, layout);
+    svg.push_str(ROOT);
+    svg.push('>');
+    spiral.append_dots(&mut svg, spiral.remaining);
+    svg.push_str("\n</svg>");
+    svg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roxmltree::Document;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn canvas_points_match_svg_geometry_color_and_metadata_in_draw_order() {
+        let svg = generate_svg(32, Layout::Sacks);
+        let doc = Document::parse(&svg).unwrap();
+        let mut spiral = Spiral::new(32, Layout::Sacks);
+        let mut points = Points::new(0);
+        spiral.next_points(&mut points, 12);
+        spiral.next_points(&mut points, 32);
+        let words = points.words;
+        assert_eq!(spiral.remaining(), 0);
+        assert_eq!(words.len(), 31 * raster::WORDS);
+        let classic = palette(Scheme::Classic, false);
+        for (circle, dot) in doc
+            .descendants()
+            .filter(|n| n.has_tag_name("circle"))
+            .zip(words.chunks_exact(raster::WORDS))
+        {
+            let data: Value =
+                serde_json::from_str(circle.attribute("number-data").unwrap()).unwrap();
+            assert_eq!(data["number"], dot[2]);
+            assert_eq!(data["divisors"], dot[3] >> 8);
+            let style = dot[3] & 255;
+            assert_eq!(data["is_prime"], style != 16);
+            for (key, bit) in [
+                ("is_mersenne", 1),
+                ("is_twin", 2),
+                ("is_germain", 4),
+                ("is_safe", 8),
+            ] {
+                assert_eq!(data[key], style & bit != 0);
+            }
+            for (attr, bits) in [("cx", dot[0]), ("cy", dot[1])] {
+                assert_eq!(
+                    circle.attribute(attr).unwrap().parse::<f32>().unwrap(),
+                    f32::from_bits(bits)
+                );
+            }
+            let key = colors::key(style as u8, (dot[3] >> 8) as u8);
+            let class = format!("color-{key}");
+            assert_eq!(
+                circle.attribute("class").unwrap().split(' ').next_back(),
+                Some(class.as_str())
+            );
+            let fill = format!("#{:08x}", classic[key].swap_bytes());
+            assert_eq!(circle.attribute("fill"), Some(fill.as_str()));
+        }
+    }
+
+    #[test]
+    fn batches_resume_across_layers_and_stop_at_the_last_dot() {
+        let mut spiral = Spiral::new(8, Layout::Sacks);
+        let mut svg = format!("{ROOT}>");
+        for expected in [5, 3, 1, 0] {
+            let before = spiral.remaining();
+            let batch = spiral.next_batch(2);
+            assert_eq!(batch.matches("<circle ").count(), before - expected);
+            svg.push_str(&batch);
+            assert_eq!(spiral.remaining(), expected);
+        }
+        assert!(spiral.next_batch(2).is_empty());
+        svg.push_str("\n</svg>");
+        assert_eq!(svg, generate_svg(8, Layout::Sacks));
+        assert!(Spiral::new(1, Layout::Sacks).next_batch(2).is_empty());
+    }
+
+    #[test]
+    fn prime_powers_use_exponents_but_mixed_factors_count_once() {
+        let counts = factor_counts(64);
+        for (n, expected) in [(7, 1), (12, 2), (27, 3), (30, 3), (36, 2), (64, 6)] {
+            assert_eq!(counts[n], expected, "n={n}");
+        }
+    }
+
+    #[test]
+    fn circles_preserve_stacking_and_click_metadata() {
+        let svg = generate_svg(5, Layout::Sacks);
+        let doc = Document::parse(&svg).unwrap();
+        let circles: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("circle"))
+            .collect();
+        let data: Vec<Value> = circles
+            .iter()
+            .map(|circle| serde_json::from_str(circle.attribute("number-data").unwrap()).unwrap())
+            .collect();
+        let numbers: Vec<_> = data
+            .iter()
+            .map(|dot| dot["number"].as_u64().unwrap())
+            .collect();
+        assert_eq!(numbers, [4, 2, 3, 5]);
+        assert_eq!(circles[0].attribute("fill"), Some("#8080803f"));
+        assert_eq!(circles[3].attribute("fill"), Some("#c08080ff"));
+        assert_eq!(
+            circles[3].attribute("onclick"),
+            Some("handleCircleClick(evt)")
+        );
+        assert_eq!(
+            circles[0].attribute("class"),
+            Some("spiral-number composite color-18")
+        );
+        assert_eq!(
+            circles[3].attribute("class"),
+            Some("spiral-number prime mersenne twin germain safe color-15")
+        );
+        assert_eq!(
+            data[3],
+            json!({
+                "number": 5, "divisors": 1, "is_prime": true, "is_mersenne": true,
+                "is_twin": true, "is_germain": true, "is_safe": true
+            })
+        );
+    }
 }

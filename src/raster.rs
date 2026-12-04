@@ -1,0 +1,554 @@
+use crate::colors::{key, palette, Scheme};
+use std::f32::consts::PI;
+use wasm_bindgen::prelude::*;
+
+// Spiral::next_points records: f32 x/y, number, [style, divisors, 0, 0].
+pub(crate) const WORDS: usize = 4;
+// Dot centers are quantized to 1/16 pixel when a precomputed coverage kernel is used.
+const SUBPIXELS: usize = 16;
+// Dots up to this radius use a precomputed kernel, at most 33 x 33 pixels per position.
+const KERNEL_RADIUS: f32 = 16.0;
+// Kernel weights are fixed point: 1 << WEIGHT_BITS is full coverage.
+const WEIGHT_BITS: u32 = 12;
+// Packed RGBA with one 16-bit lane per channel, see `spread`.
+const LANES: u64 = 0x00FF_00FF_00FF_00FF;
+// Pixels are stored in TILE x TILE blocks. A dot then touches one or two memory pages instead
+// of one per row, which halves the drawing time in the spiral's ring order.
+const TILE_BITS: u32 = 6;
+const TILE: usize = 1 << TILE_BITS;
+
+// Dot records appended by Spiral::next_points. They stay in WASM memory, so drawing them again
+// for a filter, color or zoom change copies nothing.
+#[wasm_bindgen]
+pub struct Points {
+    pub(crate) words: Vec<u32>,
+}
+
+#[wasm_bindgen]
+impl Points {
+    #[wasm_bindgen(constructor)]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            words: Vec::with_capacity(capacity.saturating_mul(WORDS)),
+        }
+    }
+
+    // Number of dots.
+    #[wasm_bindgen(getter)]
+    pub fn length(&self) -> usize {
+        self.words.len() / WORDS
+    }
+
+    // The records as u32 words for a view of `wasm_memory()`, valid until the next append.
+    pub fn pointer(&self) -> *const u32 {
+        self.words.as_ptr()
+    }
+}
+
+// Antialiased dots in a premultiplied RGBA buffer, like a canvas backing store. Chrome
+// rasterizes canvas arc() calls in a deferred pass that costs microseconds per dot, so the
+// canvas layer only receives finished pixels.
+#[wasm_bindgen]
+pub struct Raster {
+    width: usize,
+    height: usize,
+    tiles_x: usize,
+    // Premultiplied little-endian RGBA in tiles, see `index`.
+    pixels: Vec<u32>,
+    // Unpremultiplied rows, filled by `image`.
+    image: Vec<u32>,
+    kernels: Option<Kernels>,
+    paints: Option<Paints>,
+}
+
+#[wasm_bindgen]
+impl Raster {
+    #[wasm_bindgen(constructor)]
+    pub fn new(width: usize, height: usize) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let tiles_x = width.div_ceil(TILE);
+        Self {
+            width,
+            height,
+            tiles_x,
+            pixels: vec![0; tiles_x * height.div_ceil(TILE) * TILE * TILE],
+            image: Vec::new(),
+            kernels: None,
+            paints: None,
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    // Draw dots start..end. Pixel position = scale * spiral position + offset. `hidden` has
+    // one bit per style.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        points: &Points,
+        start: usize,
+        end: usize,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+        radius: f32,
+        hidden: u32,
+        scheme: Scheme,
+        dark: bool,
+    ) {
+        let end = end.min(points.length());
+        let words = &points.words[start.min(end) * WORDS..end * WORDS];
+        let kernels = match self.kernels.take() {
+            Some(kernels) if kernels.radius == radius => Some(kernels),
+            _ => Kernels::new(radius),
+        };
+        let paints = match self.paints.take() {
+            Some(paints) if paints.scheme == scheme && paints.dark == dark => paints,
+            _ => Paints::new(scheme, dark),
+        };
+        let reach = radius.max(0.5) + 0.5;
+        let (right, bottom) = (self.width as f32 + reach, self.height as f32 + reach);
+        for dot in words.chunks_exact(WORDS) {
+            let x = f32::from_bits(dot[0]) * scale + offset_x;
+            let y = f32::from_bits(dot[1]) * scale + offset_y;
+            if x <= -reach || y <= -reach || x >= right || y >= bottom {
+                continue;
+            }
+            let [style, divisors, ..] = dot[3].to_le_bytes();
+            if hidden.checked_shr(u32::from(style)).unwrap_or(0) & 1 != 0 {
+                continue;
+            }
+            let paint = &paints.paints[key(style, divisors)];
+            match &kernels {
+                Some(kernels) => self.stamp(kernels, x, y, paint),
+                None => self.disc(x, y, reach, paint),
+            }
+        }
+        self.kernels = kernels;
+        self.paints = Some(paints);
+    }
+
+    // A 2x2 box filter over premultiplied pixels is the exact prefilter for half size.
+    pub fn downsample(&self) -> Raster {
+        let mut half = Raster::new((self.width / 2).max(1), (self.height / 2).max(1));
+        let low = |p: u32| p & 0x00FF_00FF;
+        let high = |p: u32| (p >> 8) & 0x00FF_00FF;
+        for y in 0..half.height {
+            let bottom_y = (2 * y + 1).min(self.height - 1);
+            // The rows of each source tile become half a row of one output tile.
+            for tile in 0..self.tiles_x {
+                let x = tile * TILE / 2;
+                if x >= half.width {
+                    break;
+                }
+                let top = &self.pixels[self.index(tile * TILE, 2 * y)..][..TILE];
+                let bottom = &self.pixels[self.index(tile * TILE, bottom_y)..][..TILE];
+                let start = half.index(x, y);
+                let out = &mut half.pixels[start..start + (half.width - x).min(TILE / 2)];
+                for ((pixel, top), bottom) in out
+                    .iter_mut()
+                    .zip(top.chunks_exact(2))
+                    .zip(bottom.chunks_exact(2))
+                {
+                    let quad = [top[0], top[1], bottom[0], bottom[1]];
+                    // Two channels per add; each 16-bit lane sums at most 4 * 255 + 2.
+                    let even = quad.iter().map(|&p| low(p)).sum::<u32>() + 0x0002_0002;
+                    let odd = quad.iter().map(|&p| high(p)).sum::<u32>() + 0x0002_0002;
+                    *pixel = ((even >> 2) & 0x00FF_00FF) | (((odd >> 2) & 0x00FF_00FF) << 8);
+                }
+            }
+        }
+        half
+    }
+
+    // Unpremultiplied RGBA rows in the layout ImageData expects, for a view of `wasm_memory()`
+    // that is valid until the raster is used again.
+    pub fn image(&mut self) -> *const u32 {
+        // 255 / a in 16.16 fixed point; 0 maps the empty pixel to itself.
+        let mut reciprocal = [0u64; 256];
+        for (a, k) in reciprocal.iter_mut().enumerate().skip(1) {
+            *k = (255 << 16) / a as u64;
+        }
+        let mut image = std::mem::take(&mut self.image);
+        image.clear();
+        image.reserve_exact(self.width * self.height);
+        for y in 0..self.height {
+            // Each tile holds a contiguous run of the row.
+            for x in (0..self.width).step_by(TILE) {
+                let run = &self.pixels[self.index(x, y)..][..TILE.min(self.width - x)];
+                image.extend(run.iter().map(|&pixel| {
+                    let k = reciprocal[(pixel >> 24) as usize];
+                    // R and B in 32-bit lanes, G alone. Premultiplied channels never exceed
+                    // alpha, so every product stays below 255 << 16 and fits its lane.
+                    let rb = (u64::from(pixel & 0xFF) | u64::from(pixel & 0xFF_0000) << 16) * k;
+                    let g = u64::from(pixel & 0xFF00) * k;
+                    let rb = rb + 0x0000_8000_0000_8000;
+                    let g = g + 0x0080_0000;
+                    (rb >> 16) as u32 & 0xFF
+                        | (rb >> 32) as u32 & 0xFF_0000
+                        | (g >> 16) as u32 & 0xFF00
+                        | pixel & 0xFF00_0000
+                }));
+            }
+        }
+        self.image = image;
+        self.image.as_ptr()
+    }
+}
+
+impl Raster {
+    #[inline]
+    fn index(&self, x: usize, y: usize) -> usize {
+        let tile = (y >> TILE_BITS) * self.tiles_x + (x >> TILE_BITS);
+        (tile << (2 * TILE_BITS)) | ((y & (TILE - 1)) << TILE_BITS) | (x & (TILE - 1))
+    }
+
+    // Blend the precomputed kernel for the center's sub-pixel position.
+    fn stamp(&mut self, kernels: &Kernels, cx: f32, cy: f32, paint: &Paint) {
+        let (ix, iy) = (cx.floor(), cy.floor());
+        let qx = (((cx - ix) * SUBPIXELS as f32) as usize).min(SUBPIXELS - 1);
+        let qy = (((cy - iy) * SUBPIXELS as f32) as usize).min(SUBPIXELS - 1);
+        let taps = kernels.taps(qy * SUBPIXELS + qx);
+        let (span, half) = (kernels.span, (kernels.span / 2) as isize);
+        let (x0, y0) = (ix as isize - half, iy as isize - half);
+        let fits = |start: isize, size: usize| {
+            start >= 0 && start as usize + span <= size && (start as usize % TILE) + span <= TILE
+        };
+        if fits(x0, self.width) && fits(y0, self.height) {
+            // The common case: the whole kernel lies inside one tile.
+            let start = self.index(x0 as usize, y0 as usize);
+            let block = &mut self.pixels[start..start + ((span - 1) << TILE_BITS) + span];
+            for tap in taps {
+                paint.blend(&mut block[tap.offset()], tap.weight);
+            }
+        } else {
+            for tap in taps {
+                let (x, y) = (x0 + isize::from(tap.dx), y0 + isize::from(tap.dy));
+                if x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
+                    let i = self.index(x as usize, y as usize);
+                    paint.blend(&mut self.pixels[i], tap.weight);
+                }
+            }
+        }
+    }
+
+    // Dots beyond KERNEL_RADIUS, only seen when zoomed far in: the same one-pixel edge ramp
+    // computed per pixel. They cover enough pixels to need no area correction.
+    fn disc(&mut self, cx: f32, cy: f32, reach: f32, paint: &Paint) {
+        let left = ((cx - reach - 0.5).ceil() as isize).max(0);
+        let right = ((cx + reach - 0.5).floor() as isize).min(self.width as isize - 1);
+        let top = ((cy - reach - 0.5).ceil() as isize).max(0);
+        let bottom = ((cy + reach - 0.5).floor() as isize).min(self.height as isize - 1);
+        let (inner, outer) = ((reach - 1.0) * (reach - 1.0), reach * reach);
+        for y in top..=bottom {
+            let dy = y as f32 + 0.5 - cy;
+            for x in left..=right {
+                let dx = x as f32 + 0.5 - cx;
+                let distance = dx * dx + dy * dy;
+                if distance < outer {
+                    let coverage = if distance <= inner {
+                        1.0
+                    } else {
+                        reach - distance.sqrt()
+                    };
+                    let weight = (coverage * (1 << WEIGHT_BITS) as f32 + 0.5) as u16;
+                    let i = self.index(x as usize, y as usize);
+                    paint.blend(&mut self.pixels[i], weight);
+                }
+            }
+        }
+    }
+}
+
+// A kernel pixel at (dx, dy) from the kernel's top-left corner, with its coverage.
+struct Tap {
+    dx: u8,
+    dy: u8,
+    weight: u16,
+}
+
+impl Tap {
+    // Offset from the kernel's top-left corner when the kernel lies inside one tile.
+    #[inline]
+    fn offset(&self) -> usize {
+        (usize::from(self.dy) << TILE_BITS) | usize::from(self.dx)
+    }
+}
+
+// Coverage of a dot for each 1/16-pixel center position, scaled to the exact dot area, so the
+// spiral's changing sub-pixel alignment cannot turn coverage errors into a pattern.
+struct Kernels {
+    radius: f32,
+    span: usize,
+    // The nonzero taps of kernel k are taps[starts[k]..starts[k + 1]].
+    starts: Vec<usize>,
+    taps: Vec<Tap>,
+}
+
+impl Kernels {
+    // The table grows with the radius squared, so huge dots are computed per pixel instead.
+    fn new(radius: f32) -> Option<Self> {
+        if radius.is_nan() || radius >= KERNEL_RADIUS {
+            return None;
+        }
+        let reach = radius.max(0.5) + 0.5;
+        // Pixels whose center is within `reach` of a center inside the anchor pixel.
+        let half = (reach + 0.5).ceil() as usize - 1;
+        let span = 2 * half + 1;
+        let mut starts = vec![0];
+        let mut taps = Vec::new();
+        let mut coverage = vec![0.0f32; span * span];
+        for k in 0..SUBPIXELS * SUBPIXELS {
+            let fx = ((k % SUBPIXELS) as f32 + 0.5) / SUBPIXELS as f32;
+            let fy = ((k / SUBPIXELS) as f32 + 0.5) / SUBPIXELS as f32;
+            for (i, c) in coverage.iter_mut().enumerate() {
+                let dx = (i % span) as f32 - half as f32 + 0.5 - fx;
+                let dy = (i / span) as f32 - half as f32 + 0.5 - fy;
+                *c = (reach - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            }
+            let scale = PI * radius * radius / coverage.iter().sum::<f32>();
+            for (i, c) in coverage.iter().enumerate() {
+                let weight = ((c * scale).min(1.0) * (1 << WEIGHT_BITS) as f32 + 0.5) as u16;
+                if weight != 0 {
+                    let (dx, dy) = ((i % span) as u8, (i / span) as u8);
+                    taps.push(Tap { dx, dy, weight });
+                }
+            }
+            starts.push(taps.len());
+        }
+        Some(Self {
+            radius,
+            span,
+            starts,
+            taps,
+        })
+    }
+
+    fn taps(&self, k: usize) -> &[Tap] {
+        &self.taps[self.starts[k]..self.starts[k + 1]]
+    }
+}
+
+// A dot color prepared for integer source-over blending.
+struct Paint {
+    opaque: u32,
+    color: u64,
+    alpha: u32,
+}
+
+impl Paint {
+    fn new(rgba: u32) -> Self {
+        let opaque = rgba | 0xFF00_0000;
+        Self {
+            opaque,
+            color: spread(opaque),
+            alpha: rgba >> 24,
+        }
+    }
+
+    // Premultiplied source-over with all four channels in one 64-bit multiply-add.
+    #[inline]
+    fn blend(&self, pixel: &mut u32, weight: u16) {
+        let a = (u32::from(weight) * self.alpha + (1 << (WEIGHT_BITS - 1))) >> WEIGHT_BITS;
+        if a >= 255 {
+            *pixel = self.opaque;
+        } else if a > 0 {
+            let a = u64::from(a);
+            // Each lane is at most 255 * 255 + 128, then divided by 255 with rounding.
+            let sum = self.color * a + spread(*pixel) * (255 - a) + 0x0080_0080_0080_0080;
+            *pixel = pack(((sum + ((sum >> 8) & LANES)) >> 8) & LANES);
+        }
+    }
+}
+
+// RGBA bytes to 16-bit lanes [R, B, G, A] and back.
+#[inline]
+fn spread(pixel: u32) -> u64 {
+    let pixel = u64::from(pixel);
+    (pixel | (pixel << 24)) & LANES
+}
+
+#[inline]
+fn pack(lanes: u64) -> u32 {
+    (lanes | (lanes >> 24)) as u32
+}
+
+// The paint for every palette key, kept while the scheme and theme stay the same.
+struct Paints {
+    scheme: Scheme,
+    dark: bool,
+    paints: Vec<Paint>,
+}
+
+impl Paints {
+    fn new(scheme: Scheme, dark: bool) -> Self {
+        Self {
+            scheme,
+            dark,
+            paints: palette(scheme, dark).into_iter().map(Paint::new).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(x: f32, y: f32, style: u8, divisors: u8) -> [u32; WORDS] {
+        [
+            x.to_bits(),
+            y.to_bits(),
+            0,
+            u32::from_le_bytes([style, divisors, 0, 0]),
+        ]
+    }
+
+    fn rgba(raster: &mut Raster) -> Vec<u8> {
+        raster.image();
+        raster.image.iter().flat_map(|p| p.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn dot_coverage_matches_area_at_every_subpixel_offset() {
+        for radius in [0.4f32, 0.85, 1.5, 3.0, 6.0, 20.0] {
+            for step in 0..16 {
+                let offset = step as f32 / 16.0;
+                let mut raster = Raster::new(64, 64);
+                let dot = record(32.0 + offset, 32.0 + offset * 0.37, 0, 1);
+                let points = Points {
+                    words: dot.to_vec(),
+                };
+                raster.draw(
+                    &points,
+                    0,
+                    1,
+                    1.0,
+                    0.0,
+                    0.0,
+                    radius,
+                    0,
+                    Scheme::Classic,
+                    false,
+                );
+                let alpha: f32 = raster.pixels.iter().map(|p| (p >> 24) as f32).sum();
+                let ratio = alpha / 255.0 / (PI * radius * radius);
+                assert!(
+                    (ratio - 1.0).abs() < 0.015,
+                    "radius {radius} offset {offset}: {ratio}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn draw_skips_hidden_styles_and_applies_the_dark_theme() {
+        // The visible twin prime straddles the boundary between the first two tiles.
+        let mut words = record(64.0, 4.0, 2, 1).to_vec();
+        words.extend(record(12.0, 4.0, 16, 2));
+        let points = Points { words };
+        let mut raster = Raster::new(72, 8);
+        raster.draw(
+            &points,
+            0,
+            2,
+            1.0,
+            0.0,
+            0.0,
+            3.0,
+            1 << 16,
+            Scheme::Classic,
+            true,
+        );
+        let image = rgba(&mut raster);
+        let pixel = |x: usize, y: usize| &image[(y * 72 + x) * 4..(y * 72 + x) * 4 + 4];
+        // Classic twin primes are #808000, lightness-inverted for the dark theme.
+        assert_eq!(pixel(63, 4), [255, 255, 127, 255]);
+        assert_eq!(pixel(64, 4), [255, 255, 127, 255]);
+        // Mirror-image edge pixels, up to the 1/16 pixel center quantization.
+        assert!(pixel(64, 1)[3].abs_diff(pixel(63, 6)[3]) < 16);
+        assert_eq!(pixel(12, 4), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn draw_uses_the_palette_color_of_every_style_scheme_and_theme() {
+        let schemes = [
+            Scheme::Classic,
+            Scheme::Categories,
+            Scheme::Heat,
+            Scheme::Mono,
+            Scheme::Neon,
+        ];
+        let styles = (0..16)
+            .map(|style| (style, 1))
+            .chain((2..12).map(|d| (16, d)));
+        for (style, divisors) in styles {
+            let points = Points {
+                words: record(4.0, 4.0, style, divisors).to_vec(),
+            };
+            for scheme in schemes {
+                for dark in [false, true] {
+                    let mut raster = Raster::new(8, 8);
+                    raster.draw(&points, 0, 1, 1.0, 0.0, 0.0, 3.0, 0, scheme, dark);
+                    let pixel = raster.pixels[raster.index(4, 4)].to_le_bytes();
+                    let [r, g, b, a] = palette(scheme, dark)[key(style, divisors)].to_le_bytes();
+                    let premultiplied =
+                        [r, g, b].map(|c| ((u32::from(c) * u32::from(a) + 127) / 255) as u8);
+                    for (got, expected) in pixel.iter().zip(premultiplied.iter().chain([&a])) {
+                        assert!(
+                            got.abs_diff(*expected) <= 1,
+                            "{scheme:?} dark {dark} style {style} divisors {divisors}: {pixel:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn image_unpremultiplies_every_channel_at_every_alpha() {
+        let mut raster = Raster::new(256, 256);
+        for a in 0..256u32 {
+            for c in 0..=a {
+                let i = raster.index(c as usize, a as usize);
+                raster.pixels[i] = c | (a - c) << 8 | (c / 2) << 16 | a << 24;
+            }
+        }
+        let image = rgba(&mut raster);
+        for a in 0..256u32 {
+            for c in 0..=a {
+                let pixel = &image[(a as usize * 256 + c as usize) * 4..][..4];
+                for (&got, premultiplied) in pixel.iter().zip([c, a - c, c / 2]) {
+                    let exact = (premultiplied * 255 + a / 2).checked_div(a).unwrap_or(0);
+                    assert!(
+                        u32::from(got).abs_diff(exact) <= 1,
+                        "a {a} c {c}: {pixel:?}"
+                    );
+                }
+                assert_eq!(u32::from(pixel[3]), a);
+            }
+        }
+    }
+
+    #[test]
+    fn downsample_averages_premultiplied_pixels() {
+        // Wide enough to cross into a third tile, and an odd width that drops the last column.
+        let mut raster = Raster::new(133, 2);
+        for (x, y) in [(0, 0), (128, 0), (129, 1), (132, 0)] {
+            let i = raster.index(x, y);
+            raster.pixels[i] = u32::from_le_bytes([255, 0, 0, 255]);
+        }
+        let mut half = raster.downsample();
+        assert_eq!((half.width, half.height), (66, 1));
+        let image = rgba(&mut half);
+        assert_eq!(image[..4], [255, 0, 0, 64]);
+        assert_eq!(image[64 * 4..], [255, 0, 0, 128, 0, 0, 0, 0]);
+    }
+}

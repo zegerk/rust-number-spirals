@@ -1,185 +1,811 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Interactive prime number spiral, rendered with Rust and WebAssembly.">
     <title>WASM Number Spirals</title>
+    <script>
+      // Apply the saved theme before first paint; dark is the default.
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem('theme') === 'light' ? 'light' : 'dark';
+      } catch (error) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    </script>
 
     <style>
+      :root {
+        color-scheme: dark;
+        --stage: #0f1115;
+        --sidebar: #16191f;
+        --surface: #1c2027;
+        --border: rgb(255 255 255 / 0.08);
+        --control: rgb(255 255 255 / 0.05);
+        --control-hover: rgb(255 255 255 / 0.09);
+        --control-border: rgb(255 255 255 / 0.14);
+        --text: #e6e8ec;
+        --muted: #8f97a4;
+        --accent: #7aa2ff;
+        --accent-hover: #96b5ff;
+        --on-accent: #0c1222;
+        --yes: #6fdc9f;
+        --danger: #ff6b6b;
+        --shadow: 0 12px 32px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
+        --focus: 0 0 0 3px rgb(122 162 255 / 0.45);
+        --swatch-border: rgb(255 255 255 / 0.16);
+      }
+
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --stage: #ffffff;
+        --sidebar: #f7f8fa;
+        --surface: #ffffff;
+        --border: rgb(17 24 39 / 0.09);
+        --control: #ffffff;
+        --control-hover: rgb(17 24 39 / 0.05);
+        --control-border: rgb(17 24 39 / 0.16);
+        --text: #111827;
+        --muted: #5f6673;
+        --accent: #2f5bea;
+        --accent-hover: #2149cc;
+        --on-accent: #ffffff;
+        --yes: #13804b;
+        --danger: #d92d20;
+        --shadow: 0 12px 32px rgb(17 24 39 / 0.12), 0 1px 3px rgb(17 24 39 / 0.08);
+        --focus: 0 0 0 3px rgb(47 91 234 / 0.3);
+        --swatch-border: rgb(17 24 39 / 0.16);
+      }
+
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      body {
+        margin: 0;
+        display: grid;
+        grid-template-columns: 296px minmax(0, 1fr);
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+        font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        background: var(--stage);
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      button, input, select {
+        font: inherit;
+        color: inherit;
+      }
+
+      :focus-visible {
+        outline: none;
+        box-shadow: var(--focus);
+      }
+
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+
+      .icon {
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .icon-filled {
+        fill: currentColor;
+        stroke: none;
+      }
+
+      /* Sidebar */
+
+      .sidebar {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow-y: auto;
+        background: var(--sidebar);
+        border-right: 1px solid var(--border);
+      }
+
+      .sidebar-header {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 14px 12px 14px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: 1;
+        min-width: 0;
+      }
+
+      .brand-mark {
+        flex: none;
+        width: 32px;
+        height: 32px;
+        color: var(--accent);
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+        line-height: 1.25;
+        letter-spacing: -0.01em;
+      }
+
+      .brand p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .section {
+        padding: 16px 18px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .section-title {
+        display: block;
+        margin: 0 0 10px;
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+      }
+
+      .field-label {
+        display: block;
+        margin-bottom: 6px;
+        font-weight: 500;
+      }
+
+      .input-row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .control {
+        width: 100%;
+        min-width: 0;
+        height: 34px;
+        padding: 0 10px;
+        background: var(--control);
+        border: 1px solid var(--control-border);
+        border-radius: 8px;
+        transition: border-color 0.15s, box-shadow 0.15s;
+      }
+
+      .control:hover {
+        border-color: color-mix(in srgb, var(--control-border), var(--text) 25%);
+      }
+
+      .control:focus-visible {
+        border-color: var(--accent);
+      }
+
+      .control:user-invalid {
+        border-color: var(--danger);
+      }
+
+      input[type="number"] {
+        font-variant-numeric: tabular-nums;
+        appearance: textfield;
+      }
+
+      input[type="number"]::-webkit-inner-spin-button,
+      input[type="number"]::-webkit-outer-spin-button {
+        appearance: none;
+        margin: 0;
+      }
+
+      .button {
+        flex: none;
+        height: 34px;
+        padding: 0 14px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.15s, opacity 0.15s;
+      }
+
+      .button-primary {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+
+      .button-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+
+      .button:disabled,
+      .chip:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .presets {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+      }
+
+      .chip {
+        flex: 1;
+        height: 26px;
+        padding: 0 8px;
+        background: var(--control);
+        border: 1px solid var(--control-border);
+        border-radius: 999px;
+        color: var(--muted);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+        transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+      }
+
+      .chip:hover:not(:disabled) {
+        background: var(--control-hover);
+        color: var(--text);
+      }
+
+      .chip[aria-pressed="true"] {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      .status {
+        margin-top: 14px;
+      }
+
+      .field-label.layout-label {
+        margin-top: 14px;
+      }
+
+      .hint {
+        margin: 6px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+
+      .status label {
+        display: block;
+        margin-bottom: 6px;
+        color: var(--muted);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      #generation-progress {
+        display: block;
+        width: 100%;
+        height: 4px;
+        appearance: none;
+        border: 0;
+        border-radius: 2px;
+        background: var(--control-hover);
+        overflow: hidden;
+      }
+
+      #generation-progress::-webkit-progress-bar {
+        background: var(--control-hover);
+      }
+
+      #generation-progress::-webkit-progress-value {
+        background: var(--accent);
+        border-radius: 2px;
+      }
+
+      #generation-progress::-moz-progress-bar {
+        background: var(--accent);
+        border-radius: 2px;
+      }
+
+      #generation-progress:indeterminate {
+        background: linear-gradient(90deg, transparent 0 35%, var(--accent) 50%, transparent 65%) 0 0 / 300% 100%,
+          var(--control-hover);
+        animation: indeterminate 1.2s linear infinite;
+      }
+
+      #generation-progress:indeterminate::-webkit-progress-bar {
+        background: transparent;
+      }
+
+      #generation-progress:indeterminate::-moz-progress-bar {
+        background: transparent;
+      }
+
+      @keyframes indeterminate {
+        from { background-position: 100% 0, 0 0; }
+        to { background-position: 0 0, 0 0; }
+      }
+
+      .select {
+        position: relative;
+      }
+
+      .select select {
+        appearance: none;
+        padding-right: 32px;
+        cursor: pointer;
+      }
+
+      /* The native list ignores the translucent control fill, so give it opaque colors. */
+      .select option {
+        background-color: var(--surface);
+        color: var(--text);
+      }
+
+      .select::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        right: 13px;
+        width: 6px;
+        height: 6px;
+        margin-top: -5px;
+        border-right: 1.5px solid var(--muted);
+        border-bottom: 1.5px solid var(--muted);
+        transform: rotate(45deg);
+        pointer-events: none;
+      }
+
+      .layers {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+
+      .layers-subtitle {
+        margin: 8px 0 2px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .layer {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 -8px;
+        padding: 6px 8px;
+        border-radius: 7px;
+        cursor: pointer;
+        user-select: none;
+        transition: background-color 0.15s;
+      }
+
+      .layer:hover {
+        background: var(--control-hover);
+      }
+
+      .layer input {
+        flex: none;
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+
+      .layer-name {
+        flex: 1;
+        transition: color 0.15s;
+      }
+
+      .layer:has(input:not(:checked)) .layer-name {
+        color: var(--muted);
+      }
+
+      .layer:has(input:not(:checked)) .swatch {
+        opacity: 0.25;
+      }
+
+      .swatch {
+        flex: none;
+        width: 24px;
+        height: 10px;
+        border-radius: 5px;
+        box-shadow: inset 0 0 0 1px var(--swatch-border);
+        transition: opacity 0.15s;
+      }
+
+      .sidebar-footer {
+        margin-top: auto;
+        padding: 16px 18px 18px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .sidebar-footer p {
+        margin: 0 0 4px;
+      }
+
+      .icon-button {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        background: transparent;
+        border: 0;
+        border-radius: 8px;
+        color: var(--muted);
+        cursor: pointer;
+        transition: background-color 0.15s, color 0.15s;
+      }
+
+      .icon-button:hover {
+        background: var(--control-hover);
+        color: var(--text);
+        text-decoration: none;
+      }
+
+      .icon-button:has(:focus-visible) {
+        box-shadow: var(--focus);
+      }
+
+      .theme-toggle .icon-sun,
+      :root[data-theme="light"] .theme-toggle .icon-moon {
+        display: none;
+      }
+
+      :root[data-theme="light"] .theme-toggle .icon-sun {
+        display: block;
+      }
+
+      /* Spiral stage */
+
+      .stage {
+        position: relative;
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      #svg-container {
+        position: relative;
+        overflow: hidden;
+        isolation: isolate;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+
+      #prime-numbers-svg {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      #svg-container > canvas.point-mipmap {
+        position: absolute;
+        top: 0;
+        left: 0;
+        transform-origin: 0 0;
+        will-change: transform;
+        pointer-events: none;
+        mix-blend-mode: plus-lighter;
+      }
+
+      #svg-container > canvas.point-detail {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+
+      /* Opaque on purpose: a backdrop blur would be recomputed on every pan and zoom frame. */
+      .floating {
+        position: absolute;
+        z-index: 1;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        box-shadow: var(--shadow);
+      }
+
+      .inspector {
+        top: 16px;
+        right: 16px;
+        width: 236px;
+        padding: 12px 16px 14px;
+      }
+
+      .inspector-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-right: -8px;
+      }
+
+      .inspector-header .section-title {
+        margin: 0;
+      }
+
+      .inspector-number {
+        display: block;
+        margin: 2px 0 12px;
+        font-size: 26px;
+        font-weight: 650;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .facts {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 6px 12px;
+        margin: 0;
+      }
+
+      .facts dt {
+        color: var(--muted);
+      }
+
+      .facts dd {
+        margin: 0;
+        text-align: right;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .facts dd[data-value="yes"] {
+        color: var(--yes);
+      }
+
+      .facts dd[data-value="no"] {
+        color: var(--muted);
+        font-weight: 400;
+      }
+
+      .zoom {
+        right: 16px;
+        bottom: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 4px;
+      }
+
+      @media (max-width: 720px) {
         body {
-          margin: 0;
-          font-family: sans-serif;
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: auto minmax(0, 1fr);
         }
 
-        .main-container {
-          position: relative;
-          height: 100vh;
+        .sidebar {
+          max-height: 48dvh;
+          border-right: 0;
+          border-bottom: 1px solid var(--border);
         }
 
-        .controls {
-          position: absolute;
-          top: 20px;
-          left: 20px;
-          width: 200px;
-          padding: 10px;
-          background-color: #f2f2f2;
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
-          z-index: 1;
+        .inspector {
+          top: auto;
+          right: 64px;
+          bottom: 12px;
+          left: 12px;
+          width: auto;
         }
 
-        .info-box div {
-          display: flex;
+        .zoom {
+          right: 12px;
+          bottom: 12px;
         }
-
-        #prime-numbers-svg {
-          width: 100%;
-          height: 100%;          
-        }
-
-        #svg-container {
-          width: 100%;
-          height: 100%;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .info-box {
-          position: absolute;
-          bottom: 20px;
-          left: 20px;
-          width: 200px;
-          padding: 10px;
-          background-color: #f2f2f2;
-          display: flex;
-          flex-direction: column;
-          gap: 5px;
-          z-index: 1;
-        }
-
-        .info-box .info-row {
-          display: flex;
-          justify-content: space-between;
-        }
+      }
     </style>
-
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-fork-ribbon-css/0.2.3/gh-fork-ribbon.min.css" />
   </head>
   <body>
-    <div class="main-container">
-      <div class="controls">
-          <h2>Prime number spiral</h2>
-          <p>
-            Numbers above 100k can take while, the generate button is disabled 
-            when the spiral is being created.
-            <br/>
-            <br/>
-            Pan and zoom with mouse.
-            <br/>
-            Click on a dot for more info.
-            <br/><br/>
-            More details
-            <br/><a target="_blank" href="https://en.wikipedia.org/wiki/Ulam_spiral">wikipedia</a>
-            <br/><a target="_blank" href="https://numberspiral.com/index.html">numberspiral.com</a>
-            <br/>
-          </p>
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="currentColor" opacity="0.14"/>
+            <path d="M16 14.5a1.5 1.5 0 0 1 1.5 1.5a3 3 0 0 1-3 3a4.5 4.5 0 0 1-4.5-4.5a6 6 0 0 1 6-6a7.5 7.5 0 0 1 7.5 7.5"
+              fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="23.5" cy="16" r="1.8" fill="currentColor"/>
+            <circle cx="9.5" cy="22.5" r="1.2" fill="currentColor"/>
+            <circle cx="22.5" cy="23" r="1.2" fill="currentColor"/>
+          </svg>
           <div>
-              <label for="n">Number of Primes:</label>
-              <input type="number" id="n" value="10000" min="1" step="1">
+            <h1>Prime Number Spiral</h1>
+            <p>Rust + WebAssembly</p>
           </div>
-          <button id="generate">Generate number spiral</button>
+        </div>
+        <label class="icon-button theme-toggle" title="Dark mode">
+          <input type="checkbox" id="toggle-dark" class="visually-hidden" role="switch" aria-label="Dark mode" checked>
+          <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+          </svg>
+          <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+          </svg>
+        </label>
+        <a class="icon-button" href="https://github.com/zegerk/rust-number-spirals" target="_blank" rel="noopener"
+          aria-label="Source on GitHub" title="Source on GitHub">
+          <svg class="icon icon-filled" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+          </svg>
+        </a>
+      </header>
 
-          <h3>Visualisation</h3>
-          <div>
+      <section class="section" aria-labelledby="spiral-title">
+        <h2 class="section-title" id="spiral-title">Spiral</h2>
+        <form id="spiral-form" novalidate>
+          <label class="field-label" for="n">Numbers up to</label>
+          <div class="input-row">
+            <input class="control" type="number" id="n" value="10000" min="1" max="4294967295" step="1" required>
+            <button class="button button-primary" id="generate" type="submit" disabled>Generate</button>
+          </div>
+          <div class="presets" role="group" aria-label="Presets">
+            <button class="chip" type="button" data-n="10000">10k</button>
+            <button class="chip" type="button" data-n="100000">100k</button>
+            <button class="chip" type="button" data-n="1000000">1M</button>
+          </div>
+          <label class="field-label layout-label" for="layout">Layout</label>
+          <div class="select">
+            <select class="control" id="layout" aria-describedby="layout-hint">
+              <option value="Sacks" data-hint="Each number n sits √n turns around, at distance √n. Squares line up to the right; primes trace curves.">Sacks spiral</option>
+              <option value="Ulam" data-hint="A square spiral out from 1. Its diagonals follow quadratics 4n² + bn + c, and primes cluster on some of them.">Ulam square spiral</option>
+              <option value="Sunflower" data-hint="Each number turns the golden angle further. Every arm shares a remainder mod a Fibonacci number, so primes skip some arms.">Sunflower</option>
+              <option value="Polar" data-hint="Number n at distance n and angle n radians. Primes form spiral arms near the middle and straight rays farther out; try 1M.">Polar plot</option>
+              <option value="Klauber" data-hint="Rows of 1, 3, 5, … numbers. Quadratics such as n² + n + 41 run down vertical lines.">Klauber triangle</option>
+              <option value="Hexagon" data-hint="The Ulam spiral on a hex grid. Primes form parallel lines, in a different direction in each sixth.">Hexagonal spiral</option>
+              <option value="Grid6" data-hint="Rows a multiple of 6 wide, so each column holds one remainder. Above 3, primes only fill columns 1 and 5 mod 6.">Grid, mod 6</option>
+              <option value="Grid30" data-hint="Rows a multiple of 30 wide. Above 5, primes only fill the 8 columns coprime to 30.">Grid, mod 30</option>
+            </select>
+          </div>
+          <p class="hint" id="layout-hint"></p>
+        </form>
+        <div id="generation-status" class="status" hidden>
+          <label id="generation-label" for="generation-progress">Preparing spiral...</label>
+          <progress id="generation-progress"></progress>
+        </div>
+      </section>
+
+      <section class="section">
+        <label class="section-title" for="color-scheme">Color scheme</label>
+        <div class="select">
+          <select class="control" id="color-scheme">
+            <option value="Classic">Classic</option>
+            <option value="Categories">Prime types</option>
+            <option value="Heat">Divisor heatmap</option>
+            <option value="Mono">Mono</option>
+            <option value="Neon">Neon</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="layers-title">
+        <h2 class="section-title" id="layers-title">Layers</h2>
+        <div class="layers">
+          <label class="layer">
             <input type="checkbox" id="toggle-prime" checked>
-            <label for="toggle-prime">Primes</label>
-          </div>
-          <div>
+            <span class="layer-name">Primes</span>
+            <span class="swatch" aria-hidden="true" data-keys="0"></span>
+          </label>
+          <label class="layer">
             <input type="checkbox" id="toggle-composite" checked>
-            <label for="toggle-composite">Composites</label>
-          </div>
-          <div>
+            <span class="layer-name">Composites</span>
+            <span class="swatch" aria-hidden="true" data-keys="18 19 20 21 22" title="2 to 6 factors"></span>
+          </label>
+          <div class="layers-subtitle">Prime types</div>
+          <label class="layer">
             <input type="checkbox" id="toggle-mersenne" checked>
-            <label for="toggle-mersenne">Mersenne primes</label>
-          </div>
-          <div>
+            <span class="layer-name">Mersenne</span>
+            <span class="swatch" aria-hidden="true" data-keys="1"></span>
+          </label>
+          <label class="layer">
             <input type="checkbox" id="toggle-twin" checked>
-            <label for="toggle-twin">Twin primes</label>
-          </div>
-          <div>
+            <span class="layer-name">Twin</span>
+            <span class="swatch" aria-hidden="true" data-keys="2"></span>
+          </label>
+          <label class="layer">
             <input type="checkbox" id="toggle-germain" checked>
-            <label for="toggle-germain">Germain primes</label>
-          </div>
-          <div>
+            <span class="layer-name">Sophie Germain</span>
+            <span class="swatch" aria-hidden="true" data-keys="4"></span>
+          </label>
+          <label class="layer">
             <input type="checkbox" id="toggle-safe" checked>
-            <label for="toggle-safe">Safe primes</label>
-          </div>
+            <span class="layer-name">Safe</span>
+            <span class="swatch" aria-hidden="true" data-keys="8"></span>
+          </label>
+        </div>
+      </section>
+
+      <footer class="sidebar-footer">
+        <p>Scroll to zoom, drag to pan, click a dot for details.</p>
+        <p>
+          Learn more:
+          <a target="_blank" rel="noopener" href="https://en.wikipedia.org/wiki/Ulam_spiral">Ulam spiral</a>
+          ·
+          <a target="_blank" rel="noopener" href="https://numberspiral.com/index.html">numberspiral.com</a>
+        </p>
+      </footer>
+    </aside>
+
+    <main class="stage">
+      <div id="svg-container"></div>
+
+      <aside id="inspector" class="floating inspector" aria-labelledby="inspector-title" hidden>
+        <div class="inspector-header">
+          <h2 class="section-title" id="inspector-title">Selected number</h2>
+          <button class="icon-button" type="button" id="inspector-close" aria-label="Close details" title="Close">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <output class="inspector-number" id="number"></output>
+        <dl class="facts">
+          <dt>Divisors</dt>
+          <dd id="divisors"></dd>
+          <dt>Prime</dt>
+          <dd id="prime"></dd>
+          <dt>Mersenne prime</dt>
+          <dd id="mersenne"></dd>
+          <dt>Twin prime</dt>
+          <dd id="twin"></dd>
+          <dt>Sophie Germain prime</dt>
+          <dd id="germain"></dd>
+          <dt>Safe prime</dt>
+          <dd id="safe"></dd>
+        </dl>
+      </aside>
+
+      <div class="floating zoom" role="toolbar" aria-label="Zoom" aria-orientation="vertical">
+        <button class="icon-button" type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="icon-button" type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
+        <button class="icon-button" type="button" id="zoom-fit" aria-label="Fit to view" title="Fit to view">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>
+          </svg>
+        </button>
       </div>
-
-      <div class="info-box">
-        <h2>Info</h2>
-        <div class="info-row">
-          <strong>Number:</strong>
-          <span id="number"></span>
-        </div>
-        <div class="info-row">
-          <strong>Divisors:</strong>
-          <span id="divisors"></span>
-        </div>
-        <div class="info-row">
-          <strong>Prime:</strong>
-          <span id="prime"></span>
-        </div>
-        <div class="info-row">
-          <strong>Mersenne Prime:</strong>
-          <span id="mersenne"></span>
-        </div>
-        <div class="info-row">
-          <strong>Twin Prime:</strong>
-          <span id="twin"></span>
-        </div>
-        <div class="info-row">
-          <strong>Germain Prime:</strong>
-          <span id="germain"></span>
-        </div>
-        <div class="info-row">
-          <strong>Safe Prime:</strong>
-          <span id="safe"></span>
-        </div>
-      </div>
-
-      <div id="svg-container">
-      </div>
-      <script>        
-        function handleCircleClick(event) {
-          const data = JSON.parse(event.target.attributes['number-data'].value);
-          console.log(data);
-
-          // Iterate through the data object keys and update the info box
-          for (const property in data) {
-            let value = data[property];
-
-            // Prepare an id for the corresponding HTML element
-            let elementId = property;
-
-            // If the property starts with 'is_', convert the boolean to 'Yes' or 'No'
-            if (property.startsWith('is_')) {
-              value = value ? 'Yes' : 'No';
-              elementId = property.slice(3);
-            }
-
-            document.getElementById(elementId).innerText = value;
-          }
-        }
-      </script>
-    </div>
+    </main>
 
     <noscript>This page contains webassembly and javascript content, please enable javascript in your browser.</noscript>
     <script src="./bootstrap.js"></script>
-    
-    <a class="github-fork-ribbon" target="_blank" href="https://github.com/zegerk/rust-number-spirals" data-ribbon="Fork me on GitHub" title="Fork me on GitHub">Fork me on GitHub</a>
-
   </body>
 </html>

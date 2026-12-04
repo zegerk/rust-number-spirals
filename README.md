@@ -6,7 +6,68 @@ Demo: https://number-spirals.zeger.app/
 
 ## Compile
 
-wasm-pack build
+Build the optimized WebAssembly package with `wasm-pack build --release`.
+
+The Rust renderer sieves factor counts once and writes circles directly to the
+SVG string. Composites are emitted before primes so primes stay visible where
+dots overlap. Run `cargo test` to check the factor counts, SVG output, and
+canvas rasterizer.
+
+The browser builds the spiral in batches. The progress bar shows the percentage
+of dots prepared, then switches to “Displaying spiral” while the view is fitted.
+At 10,000 numbers and above, the viewer pans and zooms cached canvas layers
+instead of moving one SVG element per dot. Prefiltered mip levels reduce
+aliasing while zoomed out; after zooming in, it redraws visible dots at screen
+resolution. Rust rasterizes these dots itself (`src/raster.rs`): exact-area
+coverage tables per subpixel offset, a tiled premultiplied pixel buffer, and
+box-filtered mip levels. Doing this in Rust instead of with canvas drawing
+calls avoids GPU backends that overcover sub-pixel circles. Dot records and
+finished pixels stay in WebAssembly memory; JavaScript reads them through
+views, without copies, for painting, filters, and click details. Long work runs
+in short tasks, so the page stays responsive.
+
+The sidebar holds every control. Type a limit and press Enter or Generate, or
+pick a 10k, 100k or 1M preset. The buttons at the bottom right zoom in, zoom
+out and fit the spiral. Clicking a dot opens a details card with its divisor
+count and prime types.
+
+The Layout menu places the numbers in different patterns. Changing it rebuilds
+the picture, and the choice is remembered in local storage. A short note under
+the menu says what to look for. `src/layout.rs` holds the position formulas:
+
+- **Sacks spiral** (default): n at distance √n, turned √n full turns, so the
+  squares line up on one ray.
+- **Ulam square spiral**: 1 in the middle, winding outward on a square grid.
+  Primes cluster on diagonals.
+- **Sunflower**: n at distance √n, each number a golden angle further round.
+- **Polar plot**: n at distance n and angle n radians. Primes form spiral arms
+  near the middle and straight rays farther out.
+- **Klauber triangle**: rows of 1, 3, 5, … numbers, each row ending on a
+  square. Formulas such as n² + n + 41 run down vertical lines.
+- **Hexagonal spiral**: the Ulam spiral on a hex grid.
+- **Grid, mod 6** and **Grid, mod 30**: plain rows. The width is a multiple of
+  6 or 30 close to √n, so the grid stays roughly square and each column holds
+  one remainder. Primes above 3 (or 5) fill only the columns coprime to 6 (or
+  30).
+
+The page opens in dark mode by default; the sun/moon switch in the sidebar
+header stores the choice in local storage. The Color scheme menu picks the dot
+palette and is remembered too:
+
+- **Classic**: the original blended colors. Dark mode inverts their lightness
+  while keeping the hue, so primes stay bright against the dark background.
+- **Prime types**: one color-blind-safe color per prime type. A prime that has
+  several types shows the rarest: Mersenne, then safe, Germain and twin.
+- **Divisor heatmap**: composites colored by factor count (2 to 6+), primes in
+  one contrasting color.
+- **Mono**: one ink color; composites are fainter with fewer factors.
+- **Neon**: saturated prime colors over faint violet composites.
+
+Every scheme except Classic has its own light and dark colors. `src/colors.rs`
+holds the single palette: the canvas rasterizer reads it directly, and SVG
+circles carry a `color-<key>` class styled from the same palette, so switching
+recolors without regenerating. The swatches next to the layer toggles show the
+current colors.
 
 test: npm run start
 
