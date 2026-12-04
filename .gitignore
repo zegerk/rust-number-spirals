@@ -2,3 +2,8 @@
 output.png
 output.svg
 wrangler.toml
+
+# Local Cloudflare credentials and CLI cache (never commit)
+.env
+.env.*
+.cloudflare/

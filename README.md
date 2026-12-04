@@ -4,9 +4,23 @@ Create SVG [prime number spirals](https://en.wikipedia.org/wiki/Ulam_spiral), po
 
 Demo: https://number-spirals.zeger.app/
 
-## Compile
+## Build
 
-Build the optimized WebAssembly package with `wasm-pack build --release`.
+You need stable Rust, [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)
+and Node.js 22.15 or later. From `www`:
+
+```sh
+npm run build:wasm   # Rust to WebAssembly in ../pkg (release, locked)
+npm ci
+npm run build        # bundles the site into www/dist
+npm start            # development server
+```
+
+CI runs these too, after `cargo fmt --check`,
+`cargo clippy --locked --all-targets -- -D warnings` and
+`cargo test --locked --release`.
+
+## Compile
 
 The Rust renderer sieves factor counts once and writes circles directly to the
 SVG string. Composites are emitted before primes so primes stay visible where
@@ -69,7 +83,29 @@ circles carry a `color-<key>` class styled from the same palette, so switching
 recolors without regenerating. The swatches next to the layer toggles show the
 current colors.
 
-test: npm run start
+## Deploy
+
+The site is the Cloudflare Pages project `number-spirals` (Direct Upload) in
+the zeger.nl Cloudflare account. The workflow in
+`.github/workflows/deploy.yml` builds and checks every pull request and push.
+On `main` it then uploads `www/dist` with `scripts/deploy-pages.sh`, using the
+`CLOUDFLARE_API_TOKEN` secret of the `production` environment. Last,
+`scripts/smoke-test.sh` checks that the live site serves exactly the built
+files.
+
+To deploy by hand, create an API token limited to Account › Cloudflare Pages ›
+Edit on the zeger.nl account, and put it in a `.env` file in the repository
+root. Git ignores this file.
+
+```sh
+CLOUDFLARE_API_TOKEN=<token>
+```
+
+Then build and run `scripts/deploy-pages.sh`. The script refuses to run without
+a token or with another account ID, so Wrangler never falls back to a global
+login for a different account. Branches other than `main` become preview
+deployments. To roll back, choose an earlier deployment in the Pages dashboard
+and select Rollback.
 
 # Reference
 
