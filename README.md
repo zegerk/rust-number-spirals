@@ -84,7 +84,9 @@ palette and is remembered too:
 - **Classic**: the original blended colors. Dark mode inverts their lightness
   while keeping the hue, so primes stay bright against the dark background.
 - **Prime types**: one color-blind-safe color per prime type. A prime that has
-  several types shows the rarest: Mersenne, then safe, Germain and twin.
+  several types shows the rarest: Mersenne, balanced, safe, Germain, cousin,
+  then twin. Cousin primes have another prime 4 away; a balanced prime is the
+  average of its nearest prime neighbors.
 - **Divisor heatmap**: composites colored by factor count (2 to 6+), primes in
   one contrasting color.
 - **Mono**: one ink color; composites are fainter with fewer factors.

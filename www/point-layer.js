@@ -4,8 +4,9 @@ import { nextTask } from './tasks.js';
 // Four 32-bit words per dot, as appended by Spiral.next_points.
 const WORDS = 4;
 const SLICE = 2048;
-const FLAGS = { mersenne: 1, twin: 2, germain: 4, safe: 8 };
-const COMPOSITE = 16;
+const FLAGS = { mersenne: 1, twin: 2, germain: 4, safe: 8, cousin: 16, balanced: 32 };
+const HIDE = { ...FLAGS, prime: 1 << 6, composite: 1 << 7 };
+const COMPOSITE = 64;
 
 function surface(width, height) {
   const canvas = document.createElement('canvas');
@@ -176,14 +177,10 @@ export class PointLayer {
 
   setVisible(className, visible) {
     const previous = this.hidden;
-    for (let style = 0; style <= COMPOSITE; style++) {
-      const matches = style === COMPOSITE ? className === 'composite'
-        : className === 'prime' || (style & FLAGS[className]) !== 0;
-      if (matches) {
-        if (visible) this.hidden &= ~(1 << style);
-        else this.hidden |= 1 << style;
-      }
-    }
+    const mask = HIDE[className];
+    if (mask === undefined) throw new Error(`Unknown point layer: ${className}`);
+    if (visible) this.hidden &= ~mask;
+    else this.hidden |= mask;
     if (previous !== this.hidden) this.redraw();
   }
 
@@ -219,11 +216,15 @@ export class PointLayer {
       const dx = x - coordinates[i], dy = y - coordinates[i + 1];
       if (dx * dx + dy * dy > this.radius * this.radius) continue;
       const metadata = words[i + 3], style = metadata & 255;
-      if (this.hidden & (1 << style)) continue;
+      const hidden = style === COMPOSITE
+        ? this.hidden & HIDE.composite
+        : this.hidden & HIDE.prime || this.hidden & style;
+      if (hidden) continue;
       return {
         number: words[i + 2], divisors: metadata >> 8, is_prime: style !== COMPOSITE,
         is_mersenne: !!(style & FLAGS.mersenne), is_twin: !!(style & FLAGS.twin),
         is_germain: !!(style & FLAGS.germain), is_safe: !!(style & FLAGS.safe),
+        is_cousin: !!(style & FLAGS.cousin), is_balanced: !!(style & FLAGS.balanced),
       };
     }
     return null;

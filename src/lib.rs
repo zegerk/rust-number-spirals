@@ -40,13 +40,15 @@ const MERSENNE: usize = 1;
 const TWIN: usize = 2;
 const GERMAIN: usize = 4;
 const SAFE: usize = 8;
+const COUSIN: usize = 16;
+const BALANCED: usize = 32;
 
 fn prime_flags(i: usize, counts: &[u8]) -> usize {
     let mut flags = 0;
-    if (i - 1).is_power_of_two() {
+    if (i + 1).is_power_of_two() {
         flags |= MERSENNE;
     }
-    if counts[i + 2] == 1 {
+    if counts.get(i + 2) == Some(&1) || i.checked_sub(2).and_then(|n| counts.get(n)) == Some(&1) {
         flags |= TWIN;
     }
     if counts[2 * i + 1] == 1 {
@@ -54,6 +56,16 @@ fn prime_flags(i: usize, counts: &[u8]) -> usize {
     }
     if counts[(i - 1) / 2] == 1 {
         flags |= SAFE;
+    }
+    if counts.get(i + 4) == Some(&1) || i.checked_sub(4).and_then(|n| counts.get(n)) == Some(&1) {
+        flags |= COUSIN;
+    }
+    let previous_prime = (2..i).rev().find(|&candidate| counts[candidate] == 1);
+    let next_prime = (i + 1..counts.len()).find(|&candidate| counts[candidate] == 1);
+    if let (Some(previous), Some(next)) = (previous_prime, next_prime) {
+        if previous + next == 2 * i {
+            flags |= BALANCED;
+        }
     }
     flags
 }
@@ -67,6 +79,8 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
     let twin = flags & TWIN != 0;
     let germain = flags & GERMAIN != 0;
     let safe = flags & SAFE != 0;
+    let cousin = flags & COUSIN != 0;
+    let balanced = flags & BALANCED != 0;
     let color = u32::from_be_bytes(colors::classic(divisors, flags));
     let kind = if prime { "prime" } else { "composite" };
     let style = if prime { flags as u8 } else { COMPOSITE };
@@ -78,6 +92,8 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
         if twin { "twin" } else { "" },
         if germain { "germain" } else { "" },
         if safe { "safe" } else { "" },
+        if cousin { "cousin" } else { "" },
+        if balanced { "balanced" } else { "" },
         &key,
     ]
     .into_iter()
@@ -85,7 +101,7 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
     .collect::<Vec<_>>()
     .join(" ");
     let data = format!(
-        r#","divisors":{divisors},"is_prime":{prime},"is_mersenne":{mersenne},"is_twin":{twin},"is_germain":{germain},"is_safe":{safe}}}"#
+        r#","divisors":{divisors},"is_prime":{prime},"is_mersenne":{mersenne},"is_twin":{twin},"is_germain":{germain},"is_safe":{safe},"is_cousin":{cousin},"is_balanced":{balanced}}}"#
     );
     format!(
         r##"{data}' class="{classes}" fill="#{color:08x}" onclick="handleCircleClick(evt)" r="{radius}"/>
@@ -109,7 +125,7 @@ pub struct Spiral {
     counts: Vec<u8>,
     geometry: Geometry,
     radius: f64,
-    prime_suffixes: [Option<String>; 16],
+    prime_suffixes: [Option<String>; 64],
     composite_suffixes: Vec<String>,
     n: usize,
     next: usize,
@@ -122,7 +138,7 @@ impl Spiral {
     #[wasm_bindgen(constructor)]
     pub fn new(n: u32, layout: Layout) -> Self {
         let n = n as usize;
-        // Germain classification reads up to 2*n + 1, inclusive.
+        // Germain and next-prime classifications read up to 2*n + 1, inclusive.
         let len = n
             .checked_mul(2)
             .and_then(|v| v.checked_add(2))
@@ -133,7 +149,7 @@ impl Spiral {
             counts: factor_counts(len - 1),
             geometry,
             radius,
-            prime_suffixes: Default::default(),
+            prime_suffixes: std::array::from_fn(|_| None),
             composite_suffixes: (2..=n.max(1).ilog2() as u8)
                 .map(|divisors| circle_suffix(divisors, 0, radius))
                 .collect(),
@@ -154,8 +170,8 @@ impl Spiral {
         self.radius
     }
 
-    // Append canvas records: f32 x/y, u32 number, [style, divisors, 0, 0]. Prime styles are the
-    // four flag bits; style 16 is composite. Raster::draw looks colors up in the palette.
+    // Append canvas records: f32 x/y, u32 number, [style, divisors, 0, 0]. Prime styles use six
+    // flag bits; style 64 is composite. Raster::draw looks colors up in the palette.
     pub fn next_points(&mut self, points: &mut Points, max_dots: usize) {
         let count = max_dots.min(self.remaining);
         points.words.reserve(count * raster::WORDS);
@@ -277,12 +293,14 @@ mod tests {
             assert_eq!(data["number"], dot[2]);
             assert_eq!(data["divisors"], dot[3] >> 8);
             let style = dot[3] & 255;
-            assert_eq!(data["is_prime"], style != 16);
+            assert_eq!(data["is_prime"], style != u32::from(COMPOSITE));
             for (key, bit) in [
                 ("is_mersenne", 1),
                 ("is_twin", 2),
                 ("is_germain", 4),
                 ("is_safe", 8),
+                ("is_cousin", 16),
+                ("is_balanced", 32),
             ] {
                 assert_eq!(data[key], style & bit != 0);
             }
@@ -346,25 +364,43 @@ mod tests {
             .collect();
         assert_eq!(numbers, [4, 2, 3, 5]);
         assert_eq!(circles[0].attribute("fill"), Some("#8080803f"));
-        assert_eq!(circles[3].attribute("fill"), Some("#c08080ff"));
+        assert_eq!(circles[3].attribute("fill"), Some("#d08000ff"));
         assert_eq!(
             circles[3].attribute("onclick"),
             Some("handleCircleClick(evt)")
         );
         assert_eq!(
             circles[0].attribute("class"),
-            Some("spiral-number composite color-18")
+            Some("spiral-number composite color-66")
         );
         assert_eq!(
             circles[3].attribute("class"),
-            Some("spiral-number prime mersenne twin germain safe color-15")
+            Some("spiral-number prime twin germain safe balanced color-46")
         );
         assert_eq!(
             data[3],
             json!({
-                "number": 5, "divisors": 1, "is_prime": true, "is_mersenne": true,
-                "is_twin": true, "is_germain": true, "is_safe": true
+                "number": 5, "divisors": 1, "is_prime": true, "is_mersenne": false,
+                "is_twin": true, "is_germain": true, "is_safe": true, "is_cousin": false,
+                "is_balanced": true
             })
         );
+    }
+
+    #[test]
+    fn prime_types_include_both_pair_members_and_adjacent_prime_balance() {
+        let counts = factor_counts(121);
+        for prime in [3, 7, 31] {
+            assert_ne!(prime_flags(prime, &counts) & MERSENNE, 0, "p={prime}");
+        }
+        assert_eq!(prime_flags(5, &counts) & MERSENNE, 0);
+        assert_ne!(prime_flags(7, &counts) & TWIN, 0);
+        assert_ne!(prime_flags(11, &counts) & TWIN, 0);
+        assert_ne!(prime_flags(7, &counts) & COUSIN, 0);
+        assert_ne!(prime_flags(11, &counts) & COUSIN, 0);
+        assert_eq!(prime_flags(2, &counts) & COUSIN, 0);
+        assert_ne!(prime_flags(5, &counts) & BALANCED, 0);
+        assert_ne!(prime_flags(53, &counts) & BALANCED, 0);
+        assert_eq!(prime_flags(7, &counts) & BALANCED, 0);
     }
 }

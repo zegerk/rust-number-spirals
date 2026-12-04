@@ -1,10 +1,11 @@
-use crate::{GERMAIN, MERSENNE, SAFE, TWIN};
+use crate::{BALANCED, COUSIN, GERMAIN, MERSENNE, SAFE, TWIN};
 use wasm_bindgen::prelude::*;
 
-// The style of composite dots. Prime dots use their four flag bits as style.
-pub(crate) const COMPOSITE: u8 = 16;
+const PRIME_STYLES: usize = 64;
+// Prime dots use six flag bits as style; 64 is outside their range and marks composites.
+pub(crate) const COMPOSITE: u8 = PRIME_STYLES as u8;
 // One color per prime style, then one per composite divisor count; see `key`.
-const KEYS: usize = COMPOSITE as usize + 256;
+const KEYS: usize = PRIME_STYLES + 256;
 
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,10 +18,10 @@ pub enum Scheme {
 }
 
 pub(crate) fn key(style: u8, divisors: u8) -> usize {
-    if style < COMPOSITE {
+    if style != COMPOSITE {
         usize::from(style)
     } else {
-        usize::from(COMPOSITE) + usize::from(divisors)
+        PRIME_STYLES + usize::from(divisors)
     }
 }
 
@@ -38,37 +39,43 @@ const fn rgb(hex: u32) -> [u8; 3] {
 }
 
 // Tables are indexed by `dark as usize`, then by `rank` for prime types.
-// Okabe-Ito colors stay distinct with common color vision deficiencies. Yellow is unreadable on
-// white, so light mode uses orange for Germain primes.
-const CATEGORIES: [[[u8; 3]; 5]; 2] = [
+const CATEGORIES: [[[u8; 3]; 7]; 2] = [
     [
         rgb(0x0072b2),
         rgb(0x009e73),
+        rgb(0x56b4e9),
         rgb(0xe69f00),
         rgb(0xd55e00),
+        rgb(0x7b2dff),
         rgb(0xcc79a7),
     ],
     [
         rgb(0x56b4e9),
         rgb(0x009e73),
+        rgb(0x00e5ff),
         rgb(0xf0e442),
         rgb(0xd55e00),
+        rgb(0xb388ff),
         rgb(0xcc79a7),
     ],
 ];
-const NEON: [[[u8; 3]; 5]; 2] = [
+const NEON: [[[u8; 3]; 7]; 2] = [
     [
         rgb(0x0097a7),
         rgb(0x2e9e00),
+        rgb(0x00e5ff),
         rgb(0xc2009a),
         rgb(0xc77700),
+        rgb(0xff4dff),
         rgb(0x111111),
     ],
     [
         rgb(0x00e5ff),
         rgb(0x39ff14),
+        rgb(0x00a8cc),
         rgb(0xff2bd6),
         rgb(0xffe600),
+        rgb(0xff79c6),
         rgb(0xffffff),
     ],
 ];
@@ -97,7 +104,7 @@ const VIOLET: [u8; 3] = rgb(0x7b2dff);
 
 pub(crate) fn color(scheme: Scheme, key: usize, dark: bool) -> [u8; 4] {
     let theme = usize::from(dark);
-    if key < usize::from(COMPOSITE) {
+    if key < PRIME_STYLES {
         let rgb = match scheme {
             Scheme::Classic => return themed(classic(1, key), dark),
             Scheme::Categories => CATEGORIES[theme][rank(key)],
@@ -108,7 +115,7 @@ pub(crate) fn color(scheme: Scheme, key: usize, dark: bool) -> [u8; 4] {
         return [rgb[0], rgb[1], rgb[2], 255];
     }
     // Composites have at least two factors.
-    let divisors = (key - usize::from(COMPOSITE)).clamp(2, 255) as u8;
+    let divisors = (key - PRIME_STYLES).clamp(2, 255) as u8;
     let (rgb, alpha) = match scheme {
         Scheme::Classic => return themed(classic(divisors, 0), dark),
         Scheme::Categories => (GRAY, ramp(divisors, 16, 128)),
@@ -123,10 +130,9 @@ fn ramp(divisors: u8, step: u8, max: u8) -> u8 {
     divisors.saturating_mul(step).min(max)
 }
 
-// Primes with several properties take the color of the rarest: 0 plain, 1 twin, 2 Germain,
-// 3 safe, 4 Mersenne.
+// Primes with several properties take the color of the rarest type.
 fn rank(flags: usize) -> usize {
-    const RAREST_FIRST: [usize; 4] = [MERSENNE, SAFE, GERMAIN, TWIN];
+    const RAREST_FIRST: [usize; 6] = [MERSENNE, BALANCED, SAFE, GERMAIN, COUSIN, TWIN];
     RAREST_FIRST
         .iter()
         .position(|&flag| flags & flag != 0)
@@ -137,7 +143,8 @@ fn rank(flags: usize) -> usize {
 pub(crate) fn classic(divisors: u8, flags: usize) -> [u8; 4] {
     if divisors == 1 {
         [
-            128 + 32 * ((flags & GERMAIN != 0) as u8 + (flags & SAFE != 0) as u8),
+            128 + 32 * ((flags & GERMAIN != 0) as u8 + (flags & SAFE != 0) as u8)
+                + 16 * ((flags & COUSIN != 0) as u8 + (flags & BALANCED != 0) as u8),
             128 * (flags & TWIN != 0) as u8,
             128 * (flags & MERSENNE != 0) as u8,
             255,
@@ -166,17 +173,19 @@ mod tests {
     fn prime_types_get_distinct_colors_and_the_rarest_type_wins() {
         for scheme in [Scheme::Categories, Scheme::Neon] {
             for dark in [false, true] {
-                let types =
-                    [0, TWIN, GERMAIN, SAFE, MERSENNE].map(|style| color(scheme, style, dark));
+                let types = [0, TWIN, COUSIN, GERMAIN, SAFE, BALANCED, MERSENNE]
+                    .map(|style| color(scheme, style, dark));
                 for (i, a) in types.iter().enumerate() {
                     for b in &types[i + 1..] {
                         assert_ne!(a, b, "{scheme:?} dark {dark}");
                     }
                 }
                 for (flags, wins) in [
-                    (MERSENNE | SAFE | TWIN, MERSENNE),
+                    (MERSENNE | BALANCED | TWIN, MERSENNE),
+                    (BALANCED | SAFE | TWIN, BALANCED),
                     (SAFE | GERMAIN | TWIN, SAFE),
-                    (GERMAIN | TWIN, GERMAIN),
+                    (GERMAIN | COUSIN | TWIN, GERMAIN),
+                    (COUSIN | TWIN, COUSIN),
                 ] {
                     assert_eq!(color(scheme, flags, dark), color(scheme, wins, dark));
                 }

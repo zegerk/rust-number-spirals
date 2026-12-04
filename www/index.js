@@ -18,6 +18,7 @@ const layoutSelect = document.getElementById('layout');
 const layoutHint = document.getElementById('layout-hint');
 // Colors for the color-<key> classes of SVG circles.
 const dotColors = document.head.appendChild(document.createElement('style'));
+const MAX_DOT_DIAMETER = 300;
 let panZoom;
 let pointLayer;
 
@@ -27,6 +28,8 @@ const toggleConfig = [
   { id: 'toggle-twin', className: 'twin' },
   { id: 'toggle-safe', className: 'safe' },
   { id: 'toggle-germain', className: 'germain' },
+  { id: 'toggle-cousin', className: 'cousin' },
+  { id: 'toggle-balanced', className: 'balanced' },
   { id: 'toggle-composite', className: 'composite' },
 ];
 
@@ -70,6 +73,8 @@ async function generateNumberSpiral() {
     const template = document.createElement('template');
     template.innerHTML = wasm.generate_svg(0, layout);
     const svg = template.content.firstElementChild;
+    const viewBoxWidth = svg.viewBox.baseVal.width;
+    const viewBoxHeight = svg.viewBox.baseVal.height;
     if (n >= 10000) nextLayer = new PointLayer(total, spiral.radius, svg.viewBox.baseVal.width, container, currentScheme(), isDark());
     const viewport = document.createElementNS(svg.namespaceURI, 'g');
     svg.appendChild(viewport);
@@ -104,6 +109,15 @@ async function generateNumberSpiral() {
     panZoom.resize();
     panZoom.fit();
     panZoom.center();
+    const fitScale = Math.min(
+      svg.clientWidth / viewBoxWidth,
+      svg.clientHeight / viewBoxHeight,
+    );
+    const fittedZoom = panZoom.getZoom();
+    panZoom.setMaxZoom(Math.max(
+      fittedZoom,
+      fittedZoom * MAX_DOT_DIAMETER / (2 * spiral.radius * fitScale),
+    ));
     updateToggles();
     status.hidden = true;
   } catch (error) {

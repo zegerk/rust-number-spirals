@@ -16,6 +16,9 @@ const LANES: u64 = 0x00FF_00FF_00FF_00FF;
 // of one per row, which halves the drawing time in the spiral's ring order.
 const TILE_BITS: u32 = 6;
 const TILE: usize = 1 << TILE_BITS;
+// The hidden mask uses the six prime-property bits, then one bit each for prime/composite layers.
+const HIDE_PRIME: u32 = 1 << 6;
+const HIDE_COMPOSITE: u32 = 1 << 7;
 
 // Dot records appended by Spiral::next_points. They stay in WASM memory, so drawing them again
 // for a filter, color or zoom change copies nothing.
@@ -88,8 +91,8 @@ impl Raster {
         self.height
     }
 
-    // Draw dots start..end. Pixel position = scale * spiral position + offset. `hidden` has
-    // one bit per style.
+    // Draw dots start..end. Pixel position = scale * spiral position + offset. `hidden` has one
+    // bit per prime property, plus bits for the aggregate prime and composite layers.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -123,7 +126,12 @@ impl Raster {
                 continue;
             }
             let [style, divisors, ..] = dot[3].to_le_bytes();
-            if hidden.checked_shr(u32::from(style)).unwrap_or(0) & 1 != 0 {
+            let is_hidden = if style == crate::colors::COMPOSITE {
+                hidden & HIDE_COMPOSITE != 0
+            } else {
+                hidden & HIDE_PRIME != 0 || hidden & u32::from(style) != 0
+            };
+            if is_hidden {
                 continue;
             }
             let paint = &paints.paints[key(style, divisors)];
@@ -452,7 +460,7 @@ mod tests {
     fn draw_skips_hidden_styles_and_applies_the_dark_theme() {
         // The visible twin prime straddles the boundary between the first two tiles.
         let mut words = record(64.0, 4.0, 2, 1).to_vec();
-        words.extend(record(12.0, 4.0, 16, 2));
+        words.extend(record(12.0, 4.0, crate::colors::COMPOSITE, 2));
         let points = Points { words };
         let mut raster = Raster::new(72, 8);
         raster.draw(
@@ -463,7 +471,7 @@ mod tests {
             0.0,
             0.0,
             3.0,
-            1 << 16,
+            HIDE_COMPOSITE,
             Scheme::Classic,
             true,
         );
@@ -486,9 +494,9 @@ mod tests {
             Scheme::Mono,
             Scheme::Neon,
         ];
-        let styles = (0..16)
+        let styles = (0u8..64)
             .map(|style| (style, 1))
-            .chain((2..12).map(|d| (16, d)));
+            .chain((2..12).map(|d| (crate::colors::COMPOSITE, d)));
         for (style, divisors) in styles {
             let points = Points {
                 words: record(4.0, 4.0, style, divisors).to_vec(),
