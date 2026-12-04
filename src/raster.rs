@@ -116,7 +116,7 @@ impl Raster {
         };
         let reach = radius.max(0.5) + 0.5;
         let (right, bottom) = (self.width as f32 + reach, self.height as f32 + reach);
-        for dot in words.chunks_exact(WORDS) {
+        for dot in words.as_chunks::<WORDS>().0 {
             let x = f32::from_bits(dot[0]) * scale + offset_x;
             let y = f32::from_bits(dot[1]) * scale + offset_y;
             if x <= -reach || y <= -reach || x >= right || y >= bottom {
@@ -155,8 +155,8 @@ impl Raster {
                 let out = &mut half.pixels[start..start + (half.width - x).min(TILE / 2)];
                 for ((pixel, top), bottom) in out
                     .iter_mut()
-                    .zip(top.chunks_exact(2))
-                    .zip(bottom.chunks_exact(2))
+                    .zip(top.as_chunks::<2>().0)
+                    .zip(bottom.as_chunks::<2>().0)
                 {
                     let quad = [top[0], top[1], bottom[0], bottom[1]];
                     // Two channels per add; each 16-bit lane sums at most 4 * 255 + 2.

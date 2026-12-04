@@ -7,3 +7,4 @@ wrangler.toml
 .env
 .env.*
 .cloudflare/
+.wrangler/

@@ -270,7 +270,7 @@ mod tests {
         for (circle, dot) in doc
             .descendants()
             .filter(|n| n.has_tag_name("circle"))
-            .zip(words.chunks_exact(raster::WORDS))
+            .zip(words.as_chunks::<{ raster::WORDS }>().0)
         {
             let data: Value =
                 serde_json::from_str(circle.attribute("number-data").unwrap()).unwrap();

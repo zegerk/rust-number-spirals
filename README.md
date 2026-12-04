@@ -6,7 +6,8 @@ Demo: https://number-spirals.zeger.app/
 
 ## Build
 
-You need stable Rust, [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)
+You need [rustup](https://rustup.rs) (it installs the Rust version pinned in
+`rust-toolchain.toml`), [wasm-pack](https://github.com/wasm-bindgen/wasm-pack)
 and Node.js 22.15 or later. From `www`:
 
 ```sh
