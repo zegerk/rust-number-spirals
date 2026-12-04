@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that a deployed site serves exactly the files in www/dist, byte for
-# byte, with the right MIME types.
+# byte, with the right MIME types and cache headers: the content-hashed files
+# under /assets/ are immutable and index.html is revalidated on every visit.
 #   scripts/smoke-test.sh [base-url]   (default: https://number-spirals.zeger.app)
 set -euo pipefail
 
@@ -12,32 +13,47 @@ tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 failures=0
 
-# fetch <path> <content type pattern>; leaves the body in $tmp.
+fail() {
+  echo "FAIL $*" >&2
+  failures=$((failures + 1))
+}
+
+# fetch <path> <content type pattern> <cache-control pattern>; leaves the body
+# in $tmp.
 fetch() {
-  local url status type
+  local url status type cache
   url="$base/$1?smoke=$(date +%s)"
-  read -r status type < <(curl --silent --show-error --location \
-    --retry 5 --retry-delay 3 --retry-all-errors \
-    --output "$tmp" --write-out '%{http_code} %{content_type}\n' "$url")
+  IFS='|' read -r status type cache < <(curl --silent --show-error --location \
+    --retry 5 --retry-delay 3 --retry-all-errors --output "$tmp" \
+    --write-out '%{http_code}|%{content_type}|%header{cache-control}\n' "$url")
   if [[ "$status" != 200 || ! "$type" =~ ^($2)(;|$) ]]; then
-    echo "FAIL /$1: HTTP $status, content type '$type' (expected $2)" >&2
-    failures=$((failures + 1))
+    fail "/$1: HTTP $status, content type '$type' (expected $2)"
+    return 1
+  fi
+  if [[ ! "$cache" =~ $3 ]]; then
+    fail "/$1: Cache-Control '$cache' (expected $3)"
     return 1
   fi
 }
 
-for file in index.html *.js *.wasm; do
+# _headers configures Pages and is not served itself.
+mapfile -t files < <(find . -type f ! -name _headers -printf '%P\n' | sort)
+for file in "${files[@]}"; do
   case $file in
     index.html) path='' type=text/html ;;
     *.wasm) path=$file type=application/wasm ;;
-    *) path=$file type='(text|application)/javascript' ;;
+    *.js) path=$file type='(text|application)/javascript' ;;
+    *) path=$file type='.+' ;;
   esac
-  fetch "$path" "$type" || continue
+  case $file in
+    assets/*) cache='immutable' ;;
+    *) cache='max-age=0([^0-9]|$)|no-cache|no-store' ;;
+  esac
+  fetch "$path" "$type" "$cache" || continue
   if cmp --silent "$tmp" "$file"; then
     echo "ok   /$path"
   else
-    echo "FAIL /$path: differs from www/dist/$file" >&2
-    failures=$((failures + 1))
+    fail "/$path: differs from www/dist/$file"
   fi
 done
 

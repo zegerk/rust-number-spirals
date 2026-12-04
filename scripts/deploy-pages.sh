@@ -36,10 +36,12 @@ fail() {
   fail "CLOUDFLARE_ACCOUNT_ID is not the zeger.nl account ($account_id)."
 export CLOUDFLARE_ACCOUNT_ID=$account_id
 
-for file in index.html bootstrap.js; do
+for file in index.html _headers; do
   [[ -f www/dist/$file ]] || fail "www/dist/$file is missing; build first."
 done
-compgen -G 'www/dist/*.wasm' >/dev/null || fail "www/dist has no .wasm file; build first."
+for pattern in 'assets/bootstrap.*.js' 'assets/*.wasm'; do
+  compgen -G "www/dist/$pattern" >/dev/null || fail "www/dist has no $pattern; build first."
+done
 
 branch=$(git branch --show-current)
 [[ -n "$branch" ]] || fail "HEAD is detached; check out a branch."

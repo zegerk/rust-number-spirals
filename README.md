@@ -21,6 +21,18 @@ CI runs these too, after `cargo fmt --check`,
 `cargo clippy --locked --all-targets -- -D warnings` and
 `cargo test --locked --release`.
 
+The build writes `index.html` plus content-hashed scripts and WebAssembly under
+`www/dist/assets/`, so a changed file always gets a new URL. `www/_headers`
+lets browsers cache `/assets/*` for a year (`immutable`); `index.html` keeps the
+Pages default of revalidating on every visit, so visitors pick up a new deploy
+straight away.
+
+The sidebar footer shows the version the page was built from: the `version` in
+`Cargo.toml`, the short commit hash (with `-dirty` when tracked files had
+uncommitted changes) and the commit date. To release a new version, bump
+`version` in `Cargo.toml` and run `cargo check` so `Cargo.lock` follows (CI
+builds with `--locked`).
+
 ## Compile
 
 The Rust renderer sieves factor counts once and writes circles directly to the
@@ -92,7 +104,7 @@ the zeger.nl Cloudflare account. The workflow in
 On `main` it then uploads `www/dist` with `scripts/deploy-pages.sh`, using the
 `CLOUDFLARE_API_TOKEN` secret of the `production` environment. Last,
 `scripts/smoke-test.sh` checks that the live site serves exactly the built
-files.
+files, with immutable caching for `/assets/*` and none for the page itself.
 
 To deploy by hand, create an API token limited to Account › Cloudflare Pages ›
 Edit on the zeger.nl account, and put it in a `.env` file in the repository

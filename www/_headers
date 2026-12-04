@@ -1,0 +1,7 @@
+# Cloudflare Pages response headers; webpack copies this file into dist.
+# Files under /assets/ carry a content hash in their name, so a changed file
+# gets a new URL and browsers can keep these for good. index.html keeps the
+# Pages default (max-age=0, must-revalidate) and always points to the current
+# files.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

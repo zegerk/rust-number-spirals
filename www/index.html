@@ -452,6 +452,15 @@
         margin: 0 0 4px;
       }
 
+      .sidebar-footer .version {
+        margin: 10px 0 0;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .version a {
+        color: inherit;
+      }
+
       .icon-button {
         display: inline-grid;
         place-items: center;
@@ -760,6 +769,10 @@
           ·
           <a target="_blank" rel="noopener" href="https://numberspiral.com/index.html">numberspiral.com</a>
         </p>
+        <p class="version">
+          <a target="_blank" rel="noopener" href="<%= version.url %>" title="<%= version.title %>">v<%= version.number %> · <%= version.commit %></a>
+          · <time datetime="<%= version.date %>"><%= version.date %></time>
+        </p>
       </footer>
     </aside>
 
@@ -806,6 +819,5 @@
     </main>
 
     <noscript>This page contains webassembly and javascript content, please enable javascript in your browser.</noscript>
-    <script src="./bootstrap.js"></script>
   </body>
 </html>
