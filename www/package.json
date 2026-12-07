@@ -1,6 +1,6 @@
 {
   "name": "rust-rust_number_spirals",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "show number spirals with primes",
   "main": "index.js",
   "scripts": {

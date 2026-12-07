@@ -1,10 +1,12 @@
 use wasm_bindgen::prelude::*;
 
 mod colors;
+mod export;
 mod layout;
 mod raster;
 use colors::PRIME_STYLES;
 pub use colors::{palette, Scheme};
+pub use export::svg_shapes;
 use layout::Geometry;
 pub use layout::{auto_shape, fills_cells, Layout, Shape};
 pub use raster::{Points, Raster};

@@ -1,9 +1,11 @@
 import * as wasm from "wasm-rust-number-spirals";
 import svgPanZoom from "svg-pan-zoom";
-import { PointLayer } from './point-layer.js';
+import { HIDE, PointLayer } from './point-layer.js';
+import { initExport } from './export.js';
 import { nextTask } from './tasks.js';
 
 const generateButton = document.getElementById('generate');
+const exportButton = document.getElementById('export-open');
 const form = document.getElementById('spiral-form');
 const presets = [...document.querySelectorAll('[data-n]')];
 const input = document.getElementById('n');
@@ -57,6 +59,7 @@ function afterPaint() {
 
 function setGenerating(generating) {
   for (const control of [generateButton, layoutSelect, ...presets]) control.disabled = generating;
+  exportButton.disabled = generating || !shown;
 }
 
 async function generateNumberSpiral() {
@@ -279,13 +282,13 @@ function loadCustomColors() {
   return custom;
 }
 
-function colorScope() {
-  return `${schemeSelect.value} ${isDark() ? 'dark' : 'light'}`;
+function colorScope(dark = isDark()) {
+  return `${schemeSelect.value} ${dark ? 'dark' : 'light'}`;
 }
 
 // A custom color per swatch key as opaque little-endian RGBA; 0 keeps the scheme color.
-function tuning() {
-  const custom = customColors[colorScope()] ?? {};
+function tuning(dark = isDark()) {
+  const custom = customColors[colorScope(dark)] ?? {};
   const tuned = new Uint32Array(Math.max(...colorInputs.map(input => input.dataset.key)) + 1);
   for (const [key, color] of Object.entries(custom)) {
     if (key < tuned.length) {
@@ -499,3 +502,64 @@ toggleConfig.forEach(({ id }) => {
     updateToggles();
   });
 });
+
+/**
+ * Export for print
+ */
+// What export.js draws: the spiral on display with the current layers, shape and colors.
+function exportScene() {
+  if (!shown) return null;
+  const { n, layout } = shown;
+  const { shape, size, fills } = pointLayer ? pointLayer.style : shown;
+  let points, radius, release = () => {};
+  if (pointLayer) {
+    ({ points, radius } = pointLayer);
+  } else {
+    // Small spirals are SVG elements, so lay out their dots again.
+    const spiral = new wasm.Spiral(n, layout, shape, size);
+    try {
+      radius = spiral.radius;
+      points = new wasm.Points(spiral.remaining);
+      spiral.next_points(points, spiral.remaining);
+    } finally {
+      spiral.free();
+    }
+    release = () => points.free();
+  }
+
+  // The dot centers, widened by how far a shape reaches: a hexagon's corners point up and down.
+  const centers = points.bounds();
+  const reachX = radius * size;
+  const reachY = shape === wasm.Shape.Hexagon ? reachX * 2 / Math.sqrt(3) : reachX;
+  const bounds = centers.length
+    ? [centers[0] - reachX, centers[1] - reachY, centers[2] + reachX, centers[3] + reachY]
+    : null;
+  // The visible part of the spiral, in its own coordinates.
+  const matrix = shown.viewport.getCTM();
+  const { clientWidth: width, clientHeight: height } = shown.svg;
+  const view = matrix && width && height
+    ? [-matrix.e / matrix.a, -matrix.f / matrix.d, (width - matrix.e) / matrix.a, (height - matrix.f) / matrix.d]
+    : null;
+
+  let hidden = 0;
+  const legend = [];
+  for (const toggle of document.querySelectorAll('.layer input[type=checkbox]')) {
+    const className = toggleConfig.find(({ id }) => id === toggle.id).className;
+    if (!toggle.checked) {
+      hidden |= HIDE[className];
+      continue;
+    }
+    const keys = toggle.closest('.layer-row').querySelector('.swatch').dataset.keys.split(' ').map(Number);
+    legend.push({ label: toggle.dataset.legend, range: toggle.dataset.range, keys });
+  }
+
+  return {
+    n,
+    layoutId: wasm.Layout[layout],
+    layoutName: layoutSelect.querySelector(`option[value="${wasm.Layout[layout]}"]`).textContent,
+    points, radius, release, shape, size, fills, hidden, legend, bounds, view,
+    palette: dark => wasm.palette(currentScheme(), dark, tuning(dark)),
+  };
+}
+
+initExport(exportButton, exportScene);

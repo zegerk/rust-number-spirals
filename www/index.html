@@ -249,6 +249,31 @@
         background: var(--accent-hover);
       }
 
+      .button-secondary {
+        background: var(--control);
+        border-color: var(--control-border);
+      }
+
+      .button-secondary:hover:not(:disabled) {
+        background: var(--control-hover);
+      }
+
+      .export-button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        margin-top: 14px;
+        font-weight: 500;
+      }
+
+      .export-button .icon {
+        width: 16px;
+        height: 16px;
+        color: var(--muted);
+      }
+
       .button:disabled,
       .chip:disabled {
         opacity: 0.5;
@@ -334,7 +359,7 @@
         font-variant-numeric: tabular-nums;
       }
 
-      #generation-progress {
+      .progress {
         display: block;
         width: 100%;
         height: 4px;
@@ -345,31 +370,31 @@
         overflow: hidden;
       }
 
-      #generation-progress::-webkit-progress-bar {
+      .progress::-webkit-progress-bar {
         background: var(--control-hover);
       }
 
-      #generation-progress::-webkit-progress-value {
+      .progress::-webkit-progress-value {
         background: var(--accent);
         border-radius: 2px;
       }
 
-      #generation-progress::-moz-progress-bar {
+      .progress::-moz-progress-bar {
         background: var(--accent);
         border-radius: 2px;
       }
 
-      #generation-progress:indeterminate {
+      .progress:indeterminate {
         background: linear-gradient(90deg, transparent 0 35%, var(--accent) 50%, transparent 65%) 0 0 / 300% 100%,
           var(--control-hover);
         animation: indeterminate 1.2s linear infinite;
       }
 
-      #generation-progress:indeterminate::-webkit-progress-bar {
+      .progress:indeterminate::-webkit-progress-bar {
         background: transparent;
       }
 
-      #generation-progress:indeterminate::-moz-progress-bar {
+      .progress:indeterminate::-moz-progress-bar {
         background: transparent;
       }
 
@@ -781,6 +806,166 @@
         padding: 4px;
       }
 
+      /* Export dialog */
+
+      .dialog {
+        width: min(600px, calc(100vw - 24px));
+        max-height: calc(100dvh - 24px);
+        padding: 0;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        box-shadow: var(--shadow);
+        overflow: hidden;
+      }
+
+      /* Only the body scrolls, so the buttons stay in reach on short screens. */
+      .dialog > form {
+        display: flex;
+        flex-direction: column;
+        max-height: calc(100dvh - 26px);
+      }
+
+      .dialog::backdrop {
+        background: rgb(0 0 0 / 0.5);
+      }
+
+      .dialog-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 12px 12px 20px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .dialog-header h2 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+      }
+
+      .dialog-body {
+        display: grid;
+        grid-template-columns: 200px minmax(0, 1fr);
+        gap: 20px;
+        align-items: start;
+        min-height: 0;
+        padding: 20px;
+        overflow-y: auto;
+      }
+
+      .export-preview {
+        display: grid;
+        place-items: center;
+        height: 260px;
+      }
+
+      .export-preview img {
+        display: block;
+        border-radius: 2px;
+        box-shadow: 0 0 0 1px var(--control-border), var(--shadow);
+      }
+
+      .export-fields {
+        display: grid;
+        gap: 14px;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+
+      .export-fields .hint {
+        margin: 0;
+      }
+
+      .segmented {
+        display: flex;
+        gap: 2px;
+        padding: 2px;
+        background: var(--control);
+        border: 1px solid var(--control-border);
+        border-radius: 8px;
+      }
+
+      .segmented label {
+        position: relative;
+        flex: 1;
+      }
+
+      .segmented input {
+        position: absolute;
+        inset: 0;
+        margin: 0;
+        opacity: 0;
+        cursor: pointer;
+      }
+
+      .segmented span {
+        display: block;
+        padding: 4px 8px;
+        border-radius: 6px;
+        color: var(--muted);
+        text-align: center;
+        white-space: nowrap;
+        transition: background-color 0.15s, color 0.15s;
+      }
+
+      .segmented label:hover span {
+        color: var(--text);
+      }
+
+      .segmented input:checked + span {
+        background: color-mix(in srgb, var(--accent) 18%, transparent);
+        color: var(--text);
+        font-weight: 500;
+      }
+
+      .segmented input:focus-visible + span {
+        box-shadow: var(--focus);
+      }
+
+      .segmented input:disabled,
+      .export-fields:disabled .segmented input {
+        cursor: not-allowed;
+      }
+
+      .segmented input:disabled + span,
+      .export-fields:disabled .segmented span {
+        opacity: 0.5;
+      }
+
+      .dialog-footer {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 12px 20px 16px;
+        border-top: 1px solid var(--border);
+      }
+
+      .dialog-footer .status {
+        flex: 1;
+        min-width: 0;
+        margin: 0 8px 0 0;
+      }
+
+      .dialog-footer .status label {
+        margin-bottom: 4px;
+        overflow-wrap: anywhere;
+      }
+
+      @media (max-width: 560px) {
+        .dialog-body {
+          grid-template-columns: minmax(0, 1fr);
+        }
+
+        .export-preview {
+          height: auto;
+        }
+      }
+
       @media (max-width: 720px) {
         body {
           grid-template-columns: minmax(0, 1fr);
@@ -891,8 +1076,14 @@
         </form>
         <div id="generation-status" class="status" hidden>
           <label id="generation-label" for="generation-progress">Preparing spiral...</label>
-          <progress id="generation-progress"></progress>
+          <progress id="generation-progress" class="progress"></progress>
         </div>
+        <button class="button button-secondary export-button" type="button" id="export-open" aria-haspopup="dialog" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/>
+          </svg>
+          Export for print…
+        </button>
       </section>
 
       <section class="section">
@@ -929,15 +1120,15 @@
               explanation: 'Two primes are cousins when they differ by 4. For example, 7 and 11 are both marked.' },
             { id: 'balanced', name: 'Balanced', key: 32, article: 'Balanced_prime',
               explanation: 'A prime exactly halfway between its nearest prime neighbors. For example, 53 is 6 above 47 and 6 below 59, with no other primes in between.' },
-            { id: 'six-apart', name: 'Pairs six apart', fact: 'Prime 6 away', key: 64, article: 'Sexy_prime',
+            { id: 'six-apart', name: 'Pairs six apart', legend: 'Primes six apart', fact: 'Prime 6 away', key: 64, article: 'Sexy_prime',
               explanation: 'Two primes that differ by 6 form a pair, also called sexy primes. For example, 5 and 11 both count even though 7 lies between them.' },
-            { id: 'emirp', name: 'Emirp', fact: 'Emirp', key: 128, article: 'Emirp',
+            { id: 'emirp', name: 'Emirp', legend: 'Emirps', fact: 'Emirp', key: 128, article: 'Emirp',
               explanation: 'An emirp reads as a different prime when you reverse its digits. Both 13 and 31 qualify. The prime 11 does not, because it reads the same backward.' },
           ]; %>
           <% const sections = [
-            { layers: [{ id: 'composite', name: 'Composites', colors: [2, 3, 4, 5, 6].map(factors =>
-              ({ key: 256 + factors, label: factors < 6 ? `${factors} factors` : '6 or more' })) }] },
-            { title: 'Primes', layers: [{ id: 'other-prime', name: 'Other primes', key: 0,
+            { layers: [{ id: 'composite', name: 'Composites', legend: 'Composites', range: '2 to 6+ factors',
+              colors: [2, 3, 4, 5, 6].map(factors => ({ key: 256 + factors, label: factors < 6 ? `${factors} factors` : '6 or more' })) }] },
+            { title: 'Primes', layers: [{ id: 'other-prime', name: 'Other primes', legend: 'Other primes', key: 0,
               title: 'Primes with none of the listed types' }] },
             { title: 'Prime types', layers: primeTypes },
           ]; %>
@@ -948,7 +1139,8 @@
             const noun = colors.length > 1 ? 'colors' : 'color'; %>
           <div class="layer-row">
             <label class="layer">
-              <input type="checkbox" id="toggle-<%- type.id %>" checked>
+              <input type="checkbox" id="toggle-<%- type.id %>" data-legend="<%- type.legend || `${type.name} primes` %>"
+                <% if (type.range) { %>data-range="<%- type.range %>" <% } %>checked>
               <span class="layer-name"<% if (type.title) { %> title="<%- type.title %>"<% } %>><%- type.name %></span>
             </label>
             <button type="button" class="swatch-button" popovertarget="colors-<%- type.id %>"
@@ -1041,6 +1233,54 @@
         </button>
       </div>
     </main>
+
+    <dialog id="export-dialog" class="dialog" aria-labelledby="export-title">
+      <form id="export-form" method="dialog">
+        <header class="dialog-header">
+          <h2 id="export-title">Export for print</h2>
+          <button class="icon-button" type="button" id="export-close" aria-label="Close" title="Close">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </header>
+        <div class="dialog-body">
+          <div class="export-preview">
+            <img id="export-preview" alt="Preview of the page">
+          </div>
+          <fieldset id="export-fields" class="export-fields">
+            <div>
+              <label class="field-label" for="export-paper">Paper</label>
+              <div class="select">
+                <select class="control" id="export-paper"></select>
+              </div>
+            </div>
+            <% for (const field of [
+              { name: 'content', label: 'Content', options: [['poster', 'Poster'], ['spiral', 'Spiral only']] },
+              { name: 'background', label: 'Background', options: [['dark', 'Dark'], ['light', 'Light']] },
+              { name: 'area', label: 'Area', options: [['whole', 'Whole spiral'], ['view', 'Current view']] },
+              { name: 'format', label: 'Format', options: [['pdf', 'PDF'], ['svg', 'SVG']] },
+            ]) { %>
+            <div>
+              <span class="field-label" id="export-<%- field.name %>-label"><%- field.label %></span>
+              <div class="segmented" role="radiogroup" aria-labelledby="export-<%- field.name %>-label">
+                <% for (const [value, text] of field.options) { %>
+                <label><input type="radio" name="<%- field.name %>" value="<%- value %>"><span><%- text %></span></label>
+                <% } %>
+              </div>
+            </div>
+            <% } %>
+            <p class="hint" id="export-hint" aria-live="polite"></p>
+          </fieldset>
+        </div>
+        <footer class="dialog-footer">
+          <div id="export-status" class="status" role="status" hidden>
+            <label id="export-label" for="export-progress"></label>
+            <progress id="export-progress" class="progress" max="1" value="0"></progress>
+          </div>
+          <button class="button button-secondary" type="button" id="export-cancel">Close</button>
+          <button class="button button-primary" type="submit" id="export-download">Download</button>
+        </footer>
+      </form>
+    </dialog>
 
     <noscript>This page contains webassembly and javascript content, please enable javascript in your browser.</noscript>
   </body>

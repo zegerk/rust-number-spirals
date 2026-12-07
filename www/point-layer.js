@@ -5,7 +5,16 @@ import { nextTask } from './tasks.js';
 const WORDS = 4;
 const SLICE = 2048;
 const FLAGS = { mersenne: 1, twin: 2, germain: 4, safe: 8, cousin: 16, balanced: 32, 'six-apart': 64, emirp: 128 };
-const HIDE = { ...FLAGS, 'other-prime': 1 << 8, composite: 1 << 9 };
+export const HIDE = { ...FLAGS, 'other-prime': 1 << 8, composite: 1 << 9 };
+
+// Whether a dot is hidden by the `hidden` mask, as is_hidden in raster.rs decides. `metadata` is
+// the last word of the dot's record.
+export function isHidden(metadata, hidden) {
+  const flags = metadata & 255, divisors = (metadata >>> 8) & 255;
+  if (divisors !== 1) return (hidden & HIDE.composite) !== 0;
+  if (flags === 0) return (hidden & HIDE['other-prime']) !== 0;
+  return (flags & ~hidden) === 0;
+}
 
 function surface(width, height) {
   const canvas = document.createElement('canvas');
@@ -235,12 +244,7 @@ export class PointLayer {
     for (let i = words.length - WORDS; i >= 0; i -= WORDS) {
       if (!inside(x - coordinates[i], y - coordinates[i + 1])) continue;
       const metadata = words[i + 3], flags = metadata & 255, divisors = metadata >>> 8;
-      const hidden = divisors !== 1
-        ? this.hidden & HIDE.composite
-        : flags === 0
-          ? this.hidden & HIDE['other-prime']
-          : (flags & ~this.hidden) === 0;
-      if (hidden) continue;
+      if (isHidden(metadata, this.hidden)) continue;
       return {
         number: words[i + 2], divisors, is_prime: divisors === 1,
         is_mersenne: !!(flags & FLAGS.mersenne), is_twin: !!(flags & FLAGS.twin),

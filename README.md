@@ -130,6 +130,31 @@ scheme in the current theme only, keeps that scheme's transparency, and is
 stored in local storage. A prime with several types follows its rarest type, as
 in the Prime types scheme. Reset in the card restores the scheme colors.
 
+**Export for print…** in the Spiral section saves the current spiral for
+printing. It uses the current layout, shape, size, colors and hidden layers.
+Choose:
+
+- **Paper**: ISO A4–A0, US Letter, Tabloid, Arch D or Arch E, portrait or
+  landscape, or a 30 or 50 cm square.
+- **Content**: a poster with title, legend and site address, or the spiral
+  only.
+- **Background**: dark or light.
+- **Area**: the whole spiral, or the current view. The view is fitted to the
+  page, and the spiral around it fills any extra room.
+- **Format**: PDF or SVG.
+
+A PDF holds the spiral as a 300 dpi image (lower for very large pages, to stay
+under 64 megapixels) with vector text, and opens in any viewer or print shop.
+Building it needs `CompressionStream` (Chrome 80, Firefox 113, Safari 16.4). An
+SVG has one vector shape per number, colored by CSS classes, so it stays sharp
+at any size but grows to about 56 MB for a million numbers.
+
+Both formats are built in the browser, so nothing is uploaded. A preview shows
+the page, and the export can be cancelled. The choices are stored in local
+storage. `www/export.js` lays out the page and writes the file. The Rust side
+does the heavy work: `Raster::png_rows` in `src/raster.rs` encodes the image
+rows, and `svg_shapes` in `src/export.rs` writes the SVG shapes.
+
 ## Deploy
 
 The site is the Cloudflare Pages project `number-spirals` (Direct Upload) in

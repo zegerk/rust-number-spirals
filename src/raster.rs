@@ -20,6 +20,19 @@ const TILE: usize = 1 << TILE_BITS;
 // Low byte: prime types. Next two bits: other primes and composites.
 const HIDE_OTHER_PRIME: u32 = 1 << 8;
 const HIDE_COMPOSITE: u32 = 1 << 9;
+// Bytes per pixel of png_rows.
+const RGB: usize = 3;
+
+// A prime with types stays visible while any of its types is shown.
+pub(crate) fn is_hidden(flags: u8, divisors: u8, hidden: u32) -> bool {
+    if divisors != 1 {
+        hidden & HIDE_COMPOSITE != 0
+    } else if flags == 0 {
+        hidden & HIDE_OTHER_PRIME != 0
+    } else {
+        u32::from(flags) & !hidden == 0
+    }
+}
 
 // Dot records appended by Spiral::next_points. They stay in WASM memory, so drawing them again
 // for a filter, color or zoom change copies nothing.
@@ -47,6 +60,30 @@ impl Points {
     pub fn pointer(&self) -> *const u32 {
         self.words.as_ptr()
     }
+
+    // The smallest [left, top, right, bottom] around every dot center; empty without dots.
+    pub fn bounds(&self) -> Vec<f32> {
+        let dots = self.words.as_chunks::<WORDS>().0;
+        if dots.is_empty() {
+            return Vec::new();
+        }
+        let mut bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for dot in dots {
+            let (x, y) = (f32::from_bits(dot[0]), f32::from_bits(dot[1]));
+            bounds = [
+                bounds[0].min(x),
+                bounds[1].min(y),
+                bounds[2].max(x),
+                bounds[3].max(y),
+            ];
+        }
+        bounds.to_vec()
+    }
 }
 
 // Antialiased dots in a premultiplied RGBA buffer, like a canvas backing store. Chrome
@@ -61,6 +98,9 @@ pub struct Raster {
     pixels: Vec<u32>,
     // Unpremultiplied rows, filled by `image`.
     image: Vec<u32>,
+    // Filtered RGB rows, filled by `png_rows`, and the last row before filtering.
+    png: Vec<u8>,
+    above: Vec<u8>,
     kernels: Option<Kernels>,
     paints: Option<Paints>,
     // Coverage differences of one hexagon, see `hexagon`.
@@ -79,6 +119,8 @@ impl Raster {
             tiles_x,
             pixels: vec![0; tiles_x * height.div_ceil(TILE) * TILE * TILE],
             image: Vec::new(),
+            png: Vec::new(),
+            above: Vec::new(),
             kernels: None,
             paints: None,
             cells: Vec::new(),
@@ -141,14 +183,7 @@ impl Raster {
                 continue;
             }
             let [flags, divisors, ..] = dot[3].to_le_bytes();
-            let is_hidden = if divisors != 1 {
-                hidden & HIDE_COMPOSITE != 0
-            } else if flags == 0 {
-                hidden & HIDE_OTHER_PRIME != 0
-            } else {
-                u32::from(flags) & !hidden == 0
-            };
-            if is_hidden {
+            if is_hidden(flags, divisors, hidden) {
                 continue;
             }
             let paint = &paints.paints[key(flags, divisors)];
@@ -228,6 +263,113 @@ impl Raster {
         }
         self.image = image;
         self.image.as_ptr()
+    }
+
+    // Erase every pixel, to draw the next band of a larger image.
+    pub fn clear(&mut self) {
+        self.pixels.fill(0);
+    }
+
+    // The first `rows` rows over an opaque little-endian RGB `background`, as the PNG-predicted
+    // RGB that PDF's FlateDecode with /Predictor 15 reads: each row starts with the number of
+    // the filter that suits it best. Rows continue from the previous call, so a tall image can
+    // be drawn in bands. The bytes are a view of `wasm_memory()`, valid until the raster is used
+    // again.
+    pub fn png_rows(&mut self, rows: usize, background: u32) -> *const u8 {
+        let stride = RGB * self.width;
+        // A premultiplied channel plus background * (1 - alpha) never exceeds 255.
+        let under: [[u8; 256]; RGB] = std::array::from_fn(|channel| {
+            let color = (background >> (8 * channel)) & 0xFF;
+            std::array::from_fn(|alpha| ((color * (255 - alpha as u32) + 127) / 255) as u8)
+        });
+        let mut png = std::mem::take(&mut self.png);
+        png.clear();
+        png.reserve_exact(rows.min(self.height) * (stride + 1));
+        let mut above = std::mem::take(&mut self.above);
+        above.resize(stride, 0);
+        let mut row = vec![0; stride];
+        for y in 0..rows.min(self.height) {
+            for x in (0..self.width).step_by(TILE) {
+                let run = &self.pixels[self.index(x, y)..][..TILE.min(self.width - x)];
+                for (rgb, &pixel) in row[RGB * x..].as_chunks_mut::<RGB>().0.iter_mut().zip(run) {
+                    let [r, g, b, alpha] = pixel.to_le_bytes();
+                    let alpha = usize::from(alpha);
+                    *rgb = [
+                        r + under[0][alpha],
+                        g + under[1][alpha],
+                        b + under[2][alpha],
+                    ];
+                }
+            }
+            filter(&row, &above, &mut png);
+            std::mem::swap(&mut row, &mut above);
+        }
+        self.above = above;
+        self.png = png;
+        self.png.as_ptr()
+    }
+}
+
+// PNG filter types; the stored byte is the row minus the predictor.
+const SUB: u8 = 1;
+const UP: u8 = 2;
+const PAETH: u8 = 4;
+
+#[inline(always)]
+fn predict<const FILTER: u8>(row: &[u8], above: &[u8], i: usize) -> u8 {
+    let left = if i >= RGB { row[i - RGB] } else { 0 };
+    match FILTER {
+        SUB => left,
+        UP => above[i],
+        _ => {
+            let up_left = if i >= RGB { above[i - RGB] } else { 0 };
+            let (a, b, c) = (i16::from(left), i16::from(above[i]), i16::from(up_left));
+            let estimate = a + b - c;
+            let (pa, pb, pc) = (
+                (estimate - a).abs(),
+                (estimate - b).abs(),
+                (estimate - c).abs(),
+            );
+            if pa <= pb && pa <= pc {
+                left
+            } else if pb <= pc {
+                above[i]
+            } else {
+                up_left
+            }
+        }
+    }
+}
+
+// The sum of the filtered bytes as signed magnitudes, PNG's usual estimate of how well a row
+// compresses.
+fn cost<const FILTER: u8>(row: &[u8], above: &[u8]) -> u32 {
+    (0..row.len())
+        .map(|i| {
+            u32::from((row[i].wrapping_sub(predict::<FILTER>(row, above, i)) as i8).unsigned_abs())
+        })
+        .sum()
+}
+
+fn apply<const FILTER: u8>(row: &[u8], above: &[u8], png: &mut Vec<u8>) {
+    png.push(FILTER);
+    png.extend((0..row.len()).map(|i| row[i].wrapping_sub(predict::<FILTER>(row, above, i))));
+}
+
+fn filter(row: &[u8], above: &[u8], png: &mut Vec<u8>) {
+    let up = cost::<UP>(row, above);
+    // Background rows repeat the row above exactly.
+    if up == 0 {
+        return apply::<UP>(row, above, png);
+    }
+    let sub = cost::<SUB>(row, above);
+    let paeth = cost::<PAETH>(row, above);
+    if paeth < up && paeth < sub {
+        apply::<PAETH>(row, above, png);
+    } else if sub < up {
+        apply::<SUB>(row, above, png);
+    } else {
+        apply::<UP>(row, above, png);
     }
 }
 
@@ -949,5 +1091,115 @@ mod tests {
         let image = rgba(&mut half);
         assert_eq!(image[..4], [255, 0, 0, 64]);
         assert_eq!(image[64 * 4..], [255, 0, 0, 128, 0, 0, 0, 0]);
+    }
+
+    // Undo the PNG filters of png_rows, continuing from the row `above`.
+    fn unfilter(png: &[u8], width: usize, above: &mut Vec<u8>) -> Vec<Vec<u8>> {
+        let stride = RGB * width;
+        above.resize(stride, 0);
+        let mut filters = Vec::new();
+        let rows = png
+            .chunks(stride + 1)
+            .map(|chunk| {
+                filters.push(chunk[0]);
+                let mut row = vec![0u8; stride];
+                for i in 0..stride {
+                    let left = if i >= RGB { row[i - RGB] } else { 0 };
+                    let up_left = if i >= RGB { above[i - RGB] } else { 0 };
+                    let estimate = i16::from(left) + i16::from(above[i]) - i16::from(up_left);
+                    let distance = |value: u8| (estimate - i16::from(value)).abs();
+                    let prediction = match chunk[0] {
+                        SUB => left,
+                        UP => above[i],
+                        PAETH
+                            if distance(left) <= distance(above[i])
+                                && distance(left) <= distance(up_left) =>
+                        {
+                            left
+                        }
+                        PAETH if distance(above[i]) <= distance(up_left) => above[i],
+                        PAETH => up_left,
+                        filter => panic!("unexpected filter {filter}"),
+                    };
+                    row[i] = chunk[1 + i].wrapping_add(prediction);
+                }
+                above.clone_from(&row);
+                row
+            })
+            .collect();
+        // Rows that repeat the row above, noise and smooth gradients suit different filters.
+        assert!(
+            filters.contains(&UP) && filters.contains(&SUB) && filters.contains(&PAETH),
+            "{filters:?}"
+        );
+        rows
+    }
+
+    #[test]
+    fn png_rows_composite_over_the_background_across_bands() {
+        let (width, background) = (70, u32::from_le_bytes([15, 17, 21, 255]));
+        let mut seed = 7u32;
+        let mut random = move || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as u8
+        };
+        // Two bands of three rows. Paeth suits a row that continues the stripes above on the left
+        // and is flat on the right, Up the copy of that row, and Sub the empty row.
+        let stripes = |x: usize| {
+            let value = (37 * x) as u8;
+            [value, 255 - value, value / 2, 255]
+        };
+        let mut raster = Raster::new(width, 3);
+        let mut expected = Vec::new();
+        let mut png = Vec::new();
+        for band in 0..2 {
+            raster.clear();
+            for y in 0..3 {
+                let mut row = Vec::new();
+                for x in 0..width {
+                    let pixel = match (band, y) {
+                        (0, 1) => stripes(x),
+                        (0, 2) | (1, 0) if x < 35 => stripes(x),
+                        (0, 2) | (1, 0) => [200, 100, 50, 255],
+                        (1, 1) => [0; 4],
+                        _ => {
+                            let alpha = random();
+                            let channel =
+                                |value: u8| (u16::from(value) * u16::from(alpha) / 255) as u8;
+                            [
+                                channel(random()),
+                                channel(random()),
+                                channel(random()),
+                                alpha,
+                            ]
+                        }
+                    };
+                    let i = raster.index(x, y);
+                    raster.pixels[i] = u32::from_le_bytes(pixel);
+                    let under = |channel: usize| {
+                        let color = u32::from(background.to_le_bytes()[channel]);
+                        (color * (255 - u32::from(pixel[3])) + 127) / 255
+                    };
+                    row.extend((0..RGB).map(|c| (u32::from(pixel[c]) + under(c)) as u8));
+                }
+                expected.push(row);
+            }
+            let rows = if band == 0 { 3 } else { 2 };
+            let pointer = raster.png_rows(rows, background);
+            assert_eq!(pointer, raster.png.as_ptr());
+            assert_eq!(raster.png.len(), rows * (RGB * width + 1));
+            png.extend_from_slice(&raster.png);
+        }
+        expected.truncate(5);
+        assert_eq!(unfilter(&png, width, &mut Vec::new()), expected);
+    }
+
+    #[test]
+    fn bounds_span_every_dot_center() {
+        assert!(Points::new(0).bounds().is_empty());
+        let mut words = record(3.0, -2.0, 0, 1).to_vec();
+        words.extend(record(-1.5, 8.0, 0, 2));
+        words.extend(record(0.0, 0.0, 0, 2));
+        assert_eq!(Points { words }.bounds(), [-1.5, -2.0, 3.0, 8.0]);
     }
 }
