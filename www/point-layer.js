@@ -4,10 +4,8 @@ import { nextTask } from './tasks.js';
 // Four 32-bit words per dot, as appended by Spiral.next_points.
 const WORDS = 4;
 const SLICE = 2048;
-const FLAGS = { mersenne: 1, twin: 2, germain: 4, safe: 8, cousin: 16, balanced: 32 };
-const HIDE = { ...FLAGS, 'other-prime': 1 << 6, composite: 1 << 7 };
-const COMPOSITE = 64;
-const PRIME_TYPES = 63;
+const FLAGS = { mersenne: 1, twin: 2, germain: 4, safe: 8, cousin: 16, balanced: 32, 'six-apart': 64, emirp: 128 };
+const HIDE = { ...FLAGS, 'other-prime': 1 << 8, composite: 1 << 9 };
 
 function surface(width, height) {
   const canvas = document.createElement('canvas');
@@ -66,14 +64,13 @@ function paintInSlices(raster, count, paint, done) {
 }
 
 export class PointLayer {
-  constructor(count, radius, extent, container, scheme, dark) {
+  constructor(count, radius, extent, container, palette) {
     this.points = new Points(count);
     this.radius = radius;
     this.extent = extent;
     this.container = container;
     this.hidden = 0;
-    this.scheme = scheme;
-    this.dark = dark;
+    this.palette = palette;
     this.side = Math.max(1, Math.min(3072, Math.ceil(2 * devicePixelRatio *
       Math.min(container.clientWidth, container.clientHeight))));
     this.raster = new Raster(this.side, this.side);
@@ -95,8 +92,8 @@ export class PointLayer {
   }
 
   // Pixel position = scale * spiral position + offset.
-  paint(raster, scale, offsetX, offsetY, start, end) {
-    raster.draw(this.points, start, end, scale, offsetX, offsetY, this.radius * scale, this.hidden, this.scheme, this.dark);
+  paint(raster, scale, offsetX, offsetY, start, end, palette = this.palette) {
+    raster.draw(this.points, start, end, scale, offsetX, offsetY, this.radius * scale, this.hidden, palette);
   }
 
   attach(svg, viewport, onPick) {
@@ -185,24 +182,32 @@ export class PointLayer {
     if (previous !== this.hidden) this.redraw();
   }
 
-  setColors(scheme, dark) {
-    if (scheme === this.scheme && dark === this.dark) return;
-    this.scheme = scheme;
-    this.dark = dark;
-    this.redraw();
+  // `palette` is the RGBA of every color key, as returned by wasm.palette().
+  setColors(palette) {
+    if (palette.length === this.palette.length && palette.every((rgba, i) => rgba === this.palette[i])) return;
+    this.palette = palette;
+    // A dragged color picker changes colors faster than a large spiral repaints. Finish the
+    // repaint in progress, then paint the latest colors, so the spiral keeps up while dragging.
+    if (this.cancelFilter && this.recoloring) this.recolor = true;
+    else this.redraw(true);
   }
 
   // Keep showing the current canvases until the replacement is fully painted.
-  redraw() {
+  redraw(recoloring = false) {
     if (!this.points || !this.points.length) return;
     if (this.cancelFilter) this.cancelFilter();
+    this.recoloring = recoloring;
+    this.recolor = false;
     const raster = new Raster(this.side, this.side);
     const scale = this.side / this.extent;
-    this.cancelFilter = paintInSlices(raster, this.points.length, (start, end) => this.paint(raster, scale, 0, 0, start, end), () => {
+    const { palette } = this;
+    this.cancelFilter = paintInSlices(raster, this.points.length,
+      (start, end) => this.paint(raster, scale, 0, 0, start, end, palette), () => {
       this.cancelFilter = null;
       this.levels = mipmaps(raster);
       this.syncCanvases();
       this.move(this.matrix);
+      if (this.recolor) this.redraw(true);
     });
     this.move(this.matrix);
   }
@@ -216,18 +221,19 @@ export class PointLayer {
     for (let i = words.length - WORDS; i >= 0; i -= WORDS) {
       const dx = x - coordinates[i], dy = y - coordinates[i + 1];
       if (dx * dx + dy * dy > this.radius * this.radius) continue;
-      const metadata = words[i + 3], style = metadata & 255;
-      const hidden = style === COMPOSITE
+      const metadata = words[i + 3], flags = metadata & 255, divisors = metadata >>> 8;
+      const hidden = divisors !== 1
         ? this.hidden & HIDE.composite
-        : style === 0
+        : flags === 0
           ? this.hidden & HIDE['other-prime']
-          : (style & ~this.hidden & PRIME_TYPES) === 0;
+          : (flags & ~this.hidden) === 0;
       if (hidden) continue;
       return {
-        number: words[i + 2], divisors: metadata >> 8, is_prime: style !== COMPOSITE,
-        is_mersenne: !!(style & FLAGS.mersenne), is_twin: !!(style & FLAGS.twin),
-        is_germain: !!(style & FLAGS.germain), is_safe: !!(style & FLAGS.safe),
-        is_cousin: !!(style & FLAGS.cousin), is_balanced: !!(style & FLAGS.balanced),
+        number: words[i + 2], divisors, is_prime: divisors === 1,
+        is_mersenne: !!(flags & FLAGS.mersenne), is_twin: !!(flags & FLAGS.twin),
+        is_germain: !!(flags & FLAGS.germain), is_safe: !!(flags & FLAGS.safe),
+        is_cousin: !!(flags & FLAGS.cousin), is_balanced: !!(flags & FLAGS.balanced),
+        is_six_apart: !!(flags & FLAGS['six-apart']), is_emirp: !!(flags & FLAGS.emirp),
       };
     }
     return null;

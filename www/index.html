@@ -428,17 +428,142 @@
         color: var(--muted);
       }
 
-      .layer:has(input:not(:checked)) .swatch {
+      .layer-row:has(.layer input:not(:checked)) .swatch {
         opacity: 0.25;
       }
 
       .swatch {
+        display: block;
         flex: none;
         width: 24px;
         height: 10px;
         border-radius: 5px;
         box-shadow: inset 0 0 0 1px var(--swatch-border);
         transition: opacity 0.15s;
+      }
+
+      .layer-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .layer-row .layer {
+        flex: 1;
+      }
+
+      .layer-row:not(:has(.prime-card)) .swatch-button {
+        margin-right: 36px;
+      }
+
+      .swatch-button {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        width: 36px;
+        height: 28px;
+        padding: 0;
+        background: transparent;
+        border: 0;
+        border-radius: 7px;
+        cursor: pointer;
+        transition: background-color 0.15s;
+      }
+
+      .swatch-button:hover,
+      .layer-row:has(.color-card:popover-open) .swatch-button {
+        background: var(--control-hover);
+      }
+
+      .prime-card,
+      .color-card {
+        width: min(250px, calc(100vw - 24px));
+        padding: 12px 14px;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--control-border);
+        border-radius: 10px;
+        box-shadow: var(--shadow);
+      }
+
+      .prime-card p,
+      .color-card p {
+        margin: 4px 0 8px;
+      }
+
+      .color-card .color-scope,
+      .color-card .color-note {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .color-field {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 6px 0;
+        cursor: pointer;
+      }
+
+      .color-field span {
+        flex: 1;
+      }
+
+      .color-field code {
+        color: var(--muted);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .color-field:has(.visually-hidden) code {
+        flex: 1;
+      }
+
+      .color-field input {
+        flex: none;
+        width: 44px;
+        height: 28px;
+        padding: 2px;
+        background: var(--control);
+        border: 1px solid var(--control-border);
+        border-radius: 7px;
+        cursor: pointer;
+      }
+
+      .color-field input::-webkit-color-swatch-wrapper {
+        padding: 0;
+      }
+
+      .color-field input::-webkit-color-swatch {
+        border: 0;
+        border-radius: 4px;
+      }
+
+      .color-field input::-moz-color-swatch {
+        border: 0;
+        border-radius: 4px;
+      }
+
+      .color-card .button {
+        width: 100%;
+        margin-top: 4px;
+        background: var(--control);
+        border-color: var(--control-border);
+        color: var(--text);
+      }
+
+      .color-card .button:hover:not(:disabled) {
+        background: var(--control-hover);
+      }
+
+      @supports (position-area: right) {
+        .prime-card,
+        .color-card {
+          inset: auto;
+          margin: 0;
+          position-area: right;
+          position-try-fallbacks: flip-inline, bottom span-left, top span-left, bottom span-right, top span-right;
+        }
       }
 
       .sidebar-footer {
@@ -590,6 +715,16 @@
         color: var(--muted);
       }
 
+      .fact-help {
+        padding: 0;
+        border: 0;
+        background: none;
+        text-align: left;
+        text-decoration: underline dotted;
+        text-underline-offset: 3px;
+        cursor: help;
+      }
+
       .facts dd {
         margin: 0;
         text-align: right;
@@ -714,61 +849,93 @@
       <section class="section">
         <label class="section-title" for="color-scheme">Color scheme</label>
         <div class="select">
-          <select class="control" id="color-scheme">
-            <option value="Classic">Classic</option>
-            <option value="Categories">Prime types</option>
-            <option value="Heat">Divisor heatmap</option>
-            <option value="Mono">Mono</option>
-            <option value="Neon">Neon</option>
+          <select class="control" id="color-scheme" aria-describedby="scheme-hint">
+            <option value="Classic" data-hint="The original colors. A prime with several types mixes their colors.">Classic</option>
+            <option value="Categories" data-hint="One color per prime type. A prime with several types takes the color of the rarest one.">Prime types</option>
+            <option value="Heat" data-hint="Composites colored by how many prime factors they have, 2 to 6 or more. All primes share one color.">Divisor heatmap</option>
+            <option value="Mono" data-hint="One ink color. Composites with fewer factors are fainter.">Mono</option>
+            <option value="Neon" data-hint="Bright prime type colors over faint violet composites.">Neon</option>
+            <option value="TypeCount" data-hint="Primes colored by how many of the listed types they have, from none to 4 or more. Composites fade into the background.">Prime type count</option>
+            <option value="Rainbow" data-hint="A hue per number of prime factors: red for 2, then orange, green and blue, to violet for 6 or more. Primes use the text color.">Rainbow</option>
+            <option value="Viridis" data-hint="Composites shaded by number of prime factors on a colorblind-friendly scale. Primes are red.">Viridis</option>
+            <option value="Ocean" data-hint="Composites in sea blues by number of prime factors, with warm amber primes.">Ocean</option>
           </select>
         </div>
+        <p class="hint" id="scheme-hint"></p>
       </section>
 
       <section class="section" aria-labelledby="layers-title">
         <h2 class="section-title" id="layers-title">Layers</h2>
         <div class="layers">
-          <label class="layer">
-            <input type="checkbox" id="toggle-composite" checked>
-            <span class="layer-name">Composites</span>
-            <span class="swatch" aria-hidden="true" data-keys="66 67 68 69 70" title="2 to 6 factors"></span>
-          </label>
-          <div class="layers-subtitle">Primes</div>
-          <label class="layer">
-            <input type="checkbox" id="toggle-other-prime" checked>
-            <span class="layer-name" title="Primes with none of the listed types">Other primes</span>
-            <span class="swatch" aria-hidden="true" data-keys="0"></span>
-          </label>
-          <div class="layers-subtitle">Prime types</div>
-          <label class="layer">
-            <input type="checkbox" id="toggle-mersenne" checked>
-            <span class="layer-name">Mersenne</span>
-            <span class="swatch" aria-hidden="true" data-keys="1"></span>
-          </label>
-          <label class="layer">
-            <input type="checkbox" id="toggle-twin" checked>
-            <span class="layer-name">Twin</span>
-            <span class="swatch" aria-hidden="true" data-keys="2"></span>
-          </label>
-          <label class="layer">
-            <input type="checkbox" id="toggle-germain" checked>
-            <span class="layer-name">Sophie Germain</span>
-            <span class="swatch" aria-hidden="true" data-keys="4"></span>
-          </label>
-          <label class="layer">
-            <input type="checkbox" id="toggle-safe" checked>
-            <span class="layer-name">Safe</span>
-            <span class="swatch" aria-hidden="true" data-keys="8"></span>
-          </label>
-          <label class="layer">
-            <input type="checkbox" id="toggle-cousin" checked>
-            <span class="layer-name" title="Has another prime 4 away">Cousin</span>
-            <span class="swatch" aria-hidden="true" data-keys="16"></span>
-          </label>
-          <label class="layer">
-            <input type="checkbox" id="toggle-balanced" checked>
-            <span class="layer-name" title="The average of the neighboring primes">Balanced</span>
-            <span class="swatch" aria-hidden="true" data-keys="32"></span>
-          </label>
+          <% const primeTypes = [
+            { id: 'mersenne', name: 'Mersenne', key: 1, article: 'Mersenne_prime',
+              explanation: 'A prime one less than a power of two. For example, 7 is one less than 8 (2 × 2 × 2).' },
+            { id: 'twin', name: 'Twin', key: 2, article: 'Twin_prime',
+              explanation: 'Two primes are twins when they differ by 2. Both members of the pair are marked, such as 11 and 13.' },
+            { id: 'germain', name: 'Sophie Germain', key: 4, article: 'Safe_and_Sophie_Germain_primes',
+              explanation: 'Double the prime and add 1. If the result is also prime, the starting number is a Sophie Germain prime. For example, 11 qualifies because 2 × 11 + 1 = 23.' },
+            { id: 'safe', name: 'Safe', key: 8, article: 'Safe_and_Sophie_Germain_primes',
+              explanation: 'Subtract 1 from the prime, then halve the result. If that number is prime too, the starting prime is safe. For example, 23 is safe because half of 22 is 11.' },
+            { id: 'cousin', name: 'Cousin', key: 16, article: 'Cousin_prime',
+              explanation: 'Two primes are cousins when they differ by 4. For example, 7 and 11 are both marked.' },
+            { id: 'balanced', name: 'Balanced', key: 32, article: 'Balanced_prime',
+              explanation: 'A prime exactly halfway between its nearest prime neighbors. For example, 53 is 6 above 47 and 6 below 59, with no other primes in between.' },
+            { id: 'six-apart', name: 'Pairs six apart', fact: 'Prime 6 away', key: 64, article: 'Sexy_prime',
+              explanation: 'Two primes that differ by 6 form a pair, also called sexy primes. For example, 5 and 11 both count even though 7 lies between them.' },
+            { id: 'emirp', name: 'Emirp', fact: 'Emirp', key: 128, article: 'Emirp',
+              explanation: 'An emirp reads as a different prime when you reverse its digits. Both 13 and 31 qualify. The prime 11 does not, because it reads the same backward.' },
+          ]; %>
+          <% const sections = [
+            { layers: [{ id: 'composite', name: 'Composites', colors: [2, 3, 4, 5, 6].map(factors =>
+              ({ key: 256 + factors, label: factors < 6 ? `${factors} factors` : '6 or more' })) }] },
+            { title: 'Primes', layers: [{ id: 'other-prime', name: 'Other primes', key: 0,
+              title: 'Primes with none of the listed types' }] },
+            { title: 'Prime types', layers: primeTypes },
+          ]; %>
+          <% for (const section of sections) { %>
+          <% if (section.title) { %><div class="layers-subtitle"><%- section.title %></div><% } %>
+          <% for (const type of section.layers) {
+            const colors = type.colors || [{ key: type.key, label: `${type.name} color` }];
+            const noun = colors.length > 1 ? 'colors' : 'color'; %>
+          <div class="layer-row">
+            <label class="layer">
+              <input type="checkbox" id="toggle-<%- type.id %>" checked>
+              <span class="layer-name"<% if (type.title) { %> title="<%- type.title %>"<% } %>><%- type.name %></span>
+            </label>
+            <button type="button" class="swatch-button" popovertarget="colors-<%- type.id %>"
+              aria-label="<%- type.name %> <%- noun %>" title="Change <%- noun %>">
+              <span class="swatch" data-keys="<%- colors.map(color => color.key).join(' ') %>"></span>
+            </button>
+            <div class="color-card" id="colors-<%- type.id %>" popover>
+              <strong><%- type.name %></strong>
+              <p class="color-scope"></p>
+              <% for (const color of colors) { %>
+              <label class="color-field">
+                <input type="color" data-key="<%- color.key %>">
+                <span<% if (colors.length === 1) { %> class="visually-hidden"<% } %>><%- color.label %></span>
+                <code aria-hidden="true"></code>
+              </label>
+              <% } %>
+              <p class="color-note">Dots keep the scheme's transparency.</p>
+              <button type="button" class="button" data-reset>Reset</button>
+            </div>
+            <% if (type.explanation) { %>
+            <button type="button" class="icon-button" aria-label="About <%- type.name %>"
+              aria-describedby="definition-<%- type.id %>" popovertarget="about-<%- type.id %>">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.1"/>
+              </svg>
+            </button>
+            <div class="prime-card" id="about-<%- type.id %>" popover>
+              <strong><%- type.name %></strong>
+              <p id="definition-<%- type.id %>"><%- type.explanation %></p>
+              <a href="https://en.wikipedia.org/wiki/<%- type.article %>" target="_blank" rel="noopener"
+                aria-label="<%- type.name %> on Wikipedia (opens in a new tab)">Read on Wikipedia</a>
+            </div>
+            <% } %>
+          </div>
+          <% } %>
+          <% } %>
         </div>
       </section>
 
@@ -803,18 +970,11 @@
           <dd id="divisors"></dd>
           <dt>Prime</dt>
           <dd id="prime"></dd>
-          <dt>Mersenne prime</dt>
-          <dd id="mersenne"></dd>
-          <dt>Twin prime</dt>
-          <dd id="twin"></dd>
-          <dt>Sophie Germain prime</dt>
-          <dd id="germain"></dd>
-          <dt>Safe prime</dt>
-          <dd id="safe"></dd>
-          <dt>Cousin prime</dt>
-          <dd id="cousin"></dd>
-          <dt>Balanced prime</dt>
-          <dd id="balanced"></dd>
+          <% for (const type of primeTypes) { %>
+          <dt><button type="button" class="fact-help" aria-describedby="definition-<%- type.id %>"
+            popovertarget="about-<%- type.id %>"><%- type.fact || type.name + ' prime' %></button></dt>
+          <dd id="<%- type.id.replace('-', '_') %>"></dd>
+          <% } %>
         </dl>
       </aside>
 

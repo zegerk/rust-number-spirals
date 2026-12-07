@@ -57,9 +57,16 @@ The sidebar holds every control. Type a limit and press Enter or Generate, or
 pick a 10k, 100k or 1M preset. The buttons at the bottom right zoom in, zoom
 out and fit the spiral. Clicking a dot opens a details card with its divisor
 count and prime types.
+Hover or activate the info button beside any prime type in Layers to see a
+definition, an example, and a Wikipedia link without changing the filter.
+The underlined type names in the dot details open the same explanations.
 The Layers controls are independent: a prime with several types stays visible
 while any matching type is enabled. **Other primes** controls only primes that
 have none of the listed types.
+**Pairs six apart** includes each prime with a partner 6 below or above it
+(such as 5 and 11, even though 7 lies between them). An **emirp** reads as a
+different prime when its decimal digits are reversed, like 13 and 31; 11 does
+not qualify. Partners need not be within the displayed range.
 
 The Layout menu places the numbers in different patterns. Changing it rebuilds
 the picture, and the choice is remembered in local storage. A short note under
@@ -82,24 +89,37 @@ the menu says what to look for. `src/layout.rs` holds the position formulas:
 
 The page opens in dark mode by default; the sun/moon switch in the sidebar
 header stores the choice in local storage. The Color scheme menu picks the dot
-palette and is remembered too:
+palette and is remembered too; a note under the menu describes each scheme:
 
 - **Classic**: the original blended colors. Dark mode inverts their lightness
   while keeping the hue, so primes stay bright against the dark background.
-- **Prime types**: one color-blind-safe color per prime type. A prime that has
-  several types shows the rarest: Mersenne, balanced, safe, Germain, cousin,
-  then twin. Cousin primes have another prime 4 away; a balanced prime is the
+- **Prime types**: one color per prime type. When types overlap, color priority
+  is Mersenne, balanced, safe, Germain, emirp, cousin, twin, then pairs six
+  apart. Cousin primes have another prime 4 away; a balanced prime is the
   average of its nearest prime neighbors.
 - **Divisor heatmap**: composites colored by factor count (2 to 6+), primes in
   one contrasting color.
 - **Mono**: one ink color; composites are fainter with fewer factors.
 - **Neon**: saturated prime colors over faint violet composites.
+- **Prime type count**: primes on a plasma scale by how many of the listed
+  types they have (none to 4 or more); composites fade into the background.
+- **Rainbow**: a hue per factor count, red for 2 through violet for 6+;
+  primes in the text color.
+- **Viridis**: composites by factor count on the colorblind-friendly viridis
+  scale, primes in red.
+- **Ocean**: composites in sea blues by factor count, primes in warm amber.
 
 Every scheme except Classic has its own light and dark colors. `src/colors.rs`
 holds the single palette: the canvas rasterizer reads it directly, and SVG
 circles carry a `color-<key>` class styled from the same palette, so switching
 recolors without regenerating. The swatches next to the layer toggles show the
 current colors.
+
+Click a swatch to fine-tune its color with a color picker; the composites
+swatch has one color per factor count. A custom color applies to the current
+scheme in the current theme only, keeps that scheme's transparency, and is
+stored in local storage. A prime with several types follows its rarest type, as
+in the Prime types scheme. Reset in the card restores the scheme colors.
 
 ## Deploy
 

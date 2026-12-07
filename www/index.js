@@ -14,6 +14,7 @@ const progress = document.getElementById('generation-progress');
 const inspector = document.getElementById('inspector');
 const themeToggle = document.getElementById('toggle-dark');
 const schemeSelect = document.getElementById('color-scheme');
+const schemeHint = document.getElementById('scheme-hint');
 const layoutSelect = document.getElementById('layout');
 const layoutHint = document.getElementById('layout-hint');
 // Colors for the color-<key> classes of SVG circles.
@@ -29,6 +30,8 @@ const toggleConfig = [
   { id: 'toggle-germain', className: 'germain' },
   { id: 'toggle-cousin', className: 'cousin' },
   { id: 'toggle-balanced', className: 'balanced' },
+  { id: 'toggle-six-apart', className: 'six-apart' },
+  { id: 'toggle-emirp', className: 'emirp' },
   { id: 'toggle-other-prime', className: 'other-prime' },
   { id: 'toggle-composite', className: 'composite' },
 ];
@@ -75,7 +78,7 @@ async function generateNumberSpiral() {
     const svg = template.content.firstElementChild;
     const viewBoxWidth = svg.viewBox.baseVal.width;
     const viewBoxHeight = svg.viewBox.baseVal.height;
-    if (n >= 10000) nextLayer = new PointLayer(total, spiral.radius, svg.viewBox.baseVal.width, container, currentScheme(), isDark());
+    if (n >= 10000) nextLayer = new PointLayer(total, spiral.radius, svg.viewBox.baseVal.width, container, currentPalette());
     const viewport = document.createElementNS(svg.namespaceURI, 'g');
     svg.appendChild(viewport);
 
@@ -182,6 +185,43 @@ window.handleCircleClick = event => showNumber(JSON.parse(event.target.getAttrib
 
 document.getElementById('inspector-close').addEventListener('click', () => { inspector.hidden = true; });
 
+// Click, tap and keyboard activation use the native popover. A mouse can also
+// preview it, then cross onto the card to follow its link or click to keep it open.
+for (const card of document.querySelectorAll('.prime-card')) {
+  let preview = false;
+  let leaveTimer;
+  const stay = () => clearTimeout(leaveTimer);
+  const leave = () => {
+    if (preview) leaveTimer = setTimeout(() => card.hidePopover(), 250);
+  };
+  card.addEventListener('pointerenter', stay);
+  card.addEventListener('pointerleave', leave);
+  card.addEventListener('beforetoggle', () => { stay(); preview = false; });
+  card.addEventListener('focusin', () => { stay(); preview = false; });
+
+  for (const button of document.querySelectorAll(`[popovertarget="${card.id}"]`)) {
+    button.addEventListener('pointerenter', event => {
+      stay();
+      if (event.pointerType === 'mouse' && !card.matches(':popover-open')) {
+        card.showPopover({ source: button });
+        preview = true;
+      }
+    });
+    button.addEventListener('pointerleave', leave);
+    button.addEventListener('click', event => {
+      if (preview) {
+        event.preventDefault();
+        stay();
+        preview = false;
+      }
+    });
+  }
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') document.querySelector('.prime-card:popover-open, .color-card:popover-open')?.hidePopover();
+});
+
 /**
  * Theme and color scheme
  */
@@ -206,17 +246,103 @@ function hex(color) {
   return '#' + [0, 8, 16, 24].map(shift => ((color >>> shift) & 255).toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Custom colors, per scheme and theme: "Classic dark" → { swatch key: "#rrggbb" }.
+ */
+const colorCards = [...document.querySelectorAll('.color-card')];
+const colorInputs = colorCards.flatMap(card => [...card.querySelectorAll('input[type=color]')]);
+const customColors = loadCustomColors();
+let colorFrame = 0;
+
+function loadCustomColors() {
+  const custom = {};
+  try {
+    for (const [scope, colors] of Object.entries(JSON.parse(localStorage.getItem('colors')) ?? {})) {
+      for (const [key, color] of Object.entries(colors ?? {})) {
+        if (/^\d+$/.test(key) && /^#[0-9a-f]{6}$/i.test(color)) (custom[scope] ??= {})[key] = color.toLowerCase();
+      }
+    }
+  } catch (error) {
+    // Start without custom colors.
+  }
+  return custom;
+}
+
+function colorScope() {
+  return `${schemeSelect.value} ${isDark() ? 'dark' : 'light'}`;
+}
+
+// A custom color per swatch key as opaque little-endian RGBA; 0 keeps the scheme color.
+function tuning() {
+  const custom = customColors[colorScope()] ?? {};
+  const tuned = new Uint32Array(Math.max(...colorInputs.map(input => input.dataset.key)) + 1);
+  for (const [key, color] of Object.entries(custom)) {
+    if (key < tuned.length) {
+      const rgb = parseInt(color.slice(1), 16);
+      tuned[key] = ((rgb >> 16) | (rgb & 0xff00) | ((rgb & 0xff) << 16) | (0xff << 24)) >>> 0;
+    }
+  }
+  return tuned;
+}
+
+function currentPalette() {
+  return wasm.palette(currentScheme(), isDark(), tuning());
+}
+
+for (const input of colorInputs) {
+  input.addEventListener('input', () => {
+    (customColors[colorScope()] ??= {})[input.dataset.key] = input.value;
+    // A dragged picker fires many input events; recolor once per frame.
+    colorFrame ||= requestAnimationFrame(() => {
+      colorFrame = 0;
+      store('colors', JSON.stringify(customColors));
+      applyColors();
+    });
+  });
+}
+
+for (const card of colorCards) {
+  card.querySelector('[data-reset]').addEventListener('click', () => {
+    const scope = colorScope();
+    for (const input of card.querySelectorAll('input[type=color]')) delete customColors[scope]?.[input.dataset.key];
+    if (customColors[scope] && !Object.keys(customColors[scope]).length) delete customColors[scope];
+    store('colors', JSON.stringify(customColors));
+    // Reset is disabled once nothing is custom, so keep focus in the card.
+    card.querySelector('input').focus();
+    applyColors();
+  });
+}
+
+function refreshColorCards(palette) {
+  const custom = customColors[colorScope()] ?? {};
+  const scope = `Applies to ${schemeSelect.selectedOptions[0].text} in ${isDark() ? 'dark' : 'light'} mode.`;
+  for (const card of colorCards) {
+    let tuned = false;
+    let faint = false;
+    for (const input of card.querySelectorAll('input[type=color]')) {
+      const color = palette[input.dataset.key];
+      const value = hex(color).slice(0, 7);
+      if (input.value !== value) input.value = value;
+      input.parentElement.querySelector('code').textContent = value;
+      tuned ||= input.dataset.key in custom;
+      faint ||= color >>> 24 < 255;
+    }
+    card.querySelector('.color-scope').textContent = scope;
+    card.querySelector('.color-note').hidden = !faint;
+    card.querySelector('[data-reset]').disabled = !tuned;
+  }
+}
+
 // Canvas layers draw from the same palette in WASM.
 function applyColors() {
-  const scheme = currentScheme();
-  const dark = isDark();
-  const palette = wasm.palette(scheme, dark);
+  const palette = currentPalette();
   dotColors.textContent = Array.from(palette, (color, key) => `.color-${key}{fill:${hex(color)}}`).join('\n');
   for (const swatch of document.querySelectorAll('.swatch')) {
     const colors = swatch.dataset.keys.split(' ').map(key => hex(palette[key]));
     swatch.style.background = colors.length > 1 ? `linear-gradient(to right, ${colors})` : colors[0];
   }
-  if (pointLayer) pointLayer.setColors(scheme, dark);
+  refreshColorCards(palette);
+  if (pointLayer) pointLayer.setColors(palette);
 }
 
 themeToggle.checked = isDark();
@@ -233,13 +359,15 @@ try {
   // Keep the default scheme.
 }
 if (currentScheme() === undefined) schemeSelect.value = 'Classic';
+showHint(schemeSelect, schemeHint);
 schemeSelect.addEventListener('change', () => {
   store('scheme', schemeSelect.value);
+  showHint(schemeSelect, schemeHint);
   applyColors();
 });
 
-function showLayoutHint() {
-  layoutHint.textContent = layoutSelect.selectedOptions[0].dataset.hint;
+function showHint(select, hint) {
+  hint.textContent = select.selectedOptions[0].dataset.hint;
 }
 
 try {
@@ -248,10 +376,10 @@ try {
   // Keep the default layout.
 }
 if (wasm.Layout[layoutSelect.value] === undefined) layoutSelect.value = 'Sacks';
-showLayoutHint();
+showHint(layoutSelect, layoutHint);
 layoutSelect.addEventListener('change', () => {
   store('layout', layoutSelect.value);
-  showLayoutHint();
+  showHint(layoutSelect, layoutHint);
   generateNumberSpiral();
 });
 

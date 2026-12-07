@@ -3,7 +3,7 @@ use wasm_bindgen::prelude::*;
 mod colors;
 mod layout;
 mod raster;
-use colors::COMPOSITE;
+use colors::PRIME_STYLES;
 pub use colors::{palette, Scheme};
 use layout::Geometry;
 pub use layout::Layout;
@@ -42,13 +42,34 @@ const GERMAIN: usize = 4;
 const SAFE: usize = 8;
 const COUSIN: usize = 16;
 const BALANCED: usize = 32;
+const SIX_APART: usize = 64;
+const EMIRP: usize = 128;
+
+fn is_emirp(i: usize, counts: &[u8]) -> bool {
+    let mut digits = i;
+    let mut reversed = 0u64; // A reversed u32 can exceed the WASM address range.
+    while digits != 0 {
+        reversed = reversed * 10 + (digits % 10) as u64;
+        digits /= 10;
+    }
+    if reversed == i as u64 {
+        return false;
+    }
+    if reversed < counts.len() as u64 {
+        return counts[reversed as usize] == 1;
+    }
+    // The reversal may exceed the sieve, but its possible prime factors up to sqrt(reversed) do not.
+    (2..=reversed.isqrt() as usize).all(|p| counts[p] != 1 || !reversed.is_multiple_of(p as u64))
+}
 
 fn prime_flags(i: usize, counts: &[u8]) -> usize {
     let mut flags = 0;
+    let has_partner =
+        |gap: usize| counts.get(i + gap) == Some(&1) || (i >= gap && counts[i - gap] == 1);
     if (i + 1).is_power_of_two() {
         flags |= MERSENNE;
     }
-    if counts.get(i + 2) == Some(&1) || i.checked_sub(2).and_then(|n| counts.get(n)) == Some(&1) {
+    if has_partner(2) {
         flags |= TWIN;
     }
     if counts[2 * i + 1] == 1 {
@@ -57,8 +78,14 @@ fn prime_flags(i: usize, counts: &[u8]) -> usize {
     if counts[(i - 1) / 2] == 1 {
         flags |= SAFE;
     }
-    if counts.get(i + 4) == Some(&1) || i.checked_sub(4).and_then(|n| counts.get(n)) == Some(&1) {
+    if has_partner(4) {
         flags |= COUSIN;
+    }
+    if has_partner(6) {
+        flags |= SIX_APART;
+    }
+    if is_emirp(i, counts) {
+        flags |= EMIRP;
     }
     let previous_prime = (2..i).rev().find(|&candidate| counts[candidate] == 1);
     let next_prime = (i + 1..counts.len()).find(|&candidate| counts[candidate] == 1);
@@ -81,11 +108,12 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
     let safe = flags & SAFE != 0;
     let cousin = flags & COUSIN != 0;
     let balanced = flags & BALANCED != 0;
+    let six_apart = flags & SIX_APART != 0;
+    let emirp = flags & EMIRP != 0;
     let other_prime = prime && flags == 0;
     let color = u32::from_be_bytes(colors::classic(divisors, flags));
     let kind = if prime { "prime" } else { "composite" };
-    let style = if prime { flags as u8 } else { COMPOSITE };
-    let key = format!("color-{}", colors::key(style, divisors));
+    let key = format!("color-{}", colors::key(flags as u8, divisors));
     let classes = [
         "spiral-number",
         kind,
@@ -96,6 +124,8 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
         if safe { "safe" } else { "" },
         if cousin { "cousin" } else { "" },
         if balanced { "balanced" } else { "" },
+        if six_apart { "six-apart" } else { "" },
+        if emirp { "emirp" } else { "" },
         &key,
     ]
     .into_iter()
@@ -103,7 +133,7 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
     .collect::<Vec<_>>()
     .join(" ");
     let data = format!(
-        r#","divisors":{divisors},"is_prime":{prime},"is_mersenne":{mersenne},"is_twin":{twin},"is_germain":{germain},"is_safe":{safe},"is_cousin":{cousin},"is_balanced":{balanced}}}"#
+        r#","divisors":{divisors},"is_prime":{prime},"is_mersenne":{mersenne},"is_twin":{twin},"is_germain":{germain},"is_safe":{safe},"is_cousin":{cousin},"is_balanced":{balanced},"is_six_apart":{six_apart},"is_emirp":{emirp}}}"#
     );
     format!(
         r##"{data}' class="{classes}" fill="#{color:08x}" onclick="handleCircleClick(evt)" r="{radius}"/>
@@ -127,7 +157,7 @@ pub struct Spiral {
     counts: Vec<u8>,
     geometry: Geometry,
     radius: f64,
-    prime_suffixes: [Option<String>; 64],
+    prime_suffixes: [Option<String>; PRIME_STYLES],
     composite_suffixes: Vec<String>,
     n: usize,
     next: usize,
@@ -172,23 +202,18 @@ impl Spiral {
         self.radius
     }
 
-    // Append canvas records: f32 x/y, u32 number, [style, divisors, 0, 0]. Prime styles use six
-    // flag bits; style 64 is composite. Raster::draw looks colors up in the palette.
+    // Append canvas records: f32 x/y, u32 number, [prime flags, divisors, 0, 0].
+    // All eight flag bits are available; the divisor count distinguishes primes from composites.
     pub fn next_points(&mut self, points: &mut Points, max_dots: usize) {
         let count = max_dots.min(self.remaining);
         points.words.reserve(count * raster::WORDS);
         for _ in 0..count {
             let dot = self.next_dot();
-            let style = if dot.divisors == 1 {
-                dot.flags as u8
-            } else {
-                COMPOSITE
-            };
             points.words.extend_from_slice(&[
                 (dot.x as f32).to_bits(),
                 (dot.y as f32).to_bits(),
                 dot.number as u32,
-                u32::from_le_bytes([style, dot.divisors, 0, 0]),
+                u32::from_le_bytes([dot.flags as u8, dot.divisors, 0, 0]),
             ]);
         }
     }
@@ -284,7 +309,7 @@ mod tests {
         let words = points.words;
         assert_eq!(spiral.remaining(), 0);
         assert_eq!(words.len(), 31 * raster::WORDS);
-        let classic = palette(Scheme::Classic, false);
+        let classic = palette(Scheme::Classic, false, &[]);
         for (circle, dot) in doc
             .descendants()
             .filter(|n| n.has_tag_name("circle"))
@@ -295,7 +320,7 @@ mod tests {
             assert_eq!(data["number"], dot[2]);
             assert_eq!(data["divisors"], dot[3] >> 8);
             let style = dot[3] & 255;
-            assert_eq!(data["is_prime"], style != u32::from(COMPOSITE));
+            assert_eq!(data["is_prime"], dot[3] >> 8 == 1);
             for (key, bit) in [
                 ("is_mersenne", 1),
                 ("is_twin", 2),
@@ -303,6 +328,8 @@ mod tests {
                 ("is_safe", 8),
                 ("is_cousin", 16),
                 ("is_balanced", 32),
+                ("is_six_apart", 64),
+                ("is_emirp", 128),
             ] {
                 assert_eq!(data[key], style & bit != 0);
             }
@@ -366,25 +393,25 @@ mod tests {
             .collect();
         assert_eq!(numbers, [4, 2, 3, 5]);
         assert_eq!(circles[0].attribute("fill"), Some("#8080803f"));
-        assert_eq!(circles[3].attribute("fill"), Some("#d08000ff"));
+        assert_eq!(circles[3].attribute("fill"), Some("#d0c000ff"));
         assert_eq!(
             circles[3].attribute("onclick"),
             Some("handleCircleClick(evt)")
         );
         assert_eq!(
             circles[0].attribute("class"),
-            Some("spiral-number composite color-66")
+            Some("spiral-number composite color-258")
         );
         assert_eq!(
             circles[3].attribute("class"),
-            Some("spiral-number prime twin germain safe balanced color-46")
+            Some("spiral-number prime twin germain safe balanced six-apart color-110")
         );
         assert_eq!(
             data[3],
             json!({
                 "number": 5, "divisors": 1, "is_prime": true, "is_mersenne": false,
                 "is_twin": true, "is_germain": true, "is_safe": true, "is_cousin": false,
-                "is_balanced": true
+                "is_balanced": true, "is_six_apart": true, "is_emirp": false
             })
         );
     }
@@ -429,6 +456,8 @@ mod tests {
                         "is_safe",
                         "is_cousin",
                         "is_balanced",
+                        "is_six_apart",
+                        "is_emirp",
                     ]
                     .iter()
                     .all(|key| data[key] == false)
@@ -456,5 +485,22 @@ mod tests {
         assert_ne!(prime_flags(5, &counts) & BALANCED, 0);
         assert_ne!(prime_flags(53, &counts) & BALANCED, 0);
         assert_eq!(prime_flags(7, &counts) & BALANCED, 0);
+    }
+
+    #[test]
+    fn six_apart_and_emirp_include_partners_outside_the_displayed_range() {
+        for (p, six_apart, emirp) in [
+            (2, false, false),
+            (5, true, false),  // Only the higher partner (11).
+            (29, true, false), // Only the lower partner (23).
+            (13, true, true),  // 31 lies beyond even the sieve for n=13.
+            (31, true, true),
+            (19, true, false),  // 91 is composite and beyond the sieve.
+            (101, true, false), // Palindromes aren't emirps.
+        ] {
+            let flags = prime_flags(p, &factor_counts(2 * p + 1));
+            assert_eq!(flags & SIX_APART != 0, six_apart, "p={p}");
+            assert_eq!(flags & EMIRP != 0, emirp, "p={p}");
+        }
     }
 }

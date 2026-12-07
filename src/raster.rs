@@ -1,8 +1,8 @@
-use crate::colors::{key, palette, Scheme};
+use crate::colors::{key, KEYS};
 use std::f32::consts::PI;
 use wasm_bindgen::prelude::*;
 
-// Spiral::next_points records: f32 x/y, number, [style, divisors, 0, 0].
+// Spiral::next_points records: f32 x/y, number, [prime flags, divisors, 0, 0].
 pub(crate) const WORDS: usize = 4;
 // Dot centers are quantized to 1/16 pixel when a precomputed coverage kernel is used.
 const SUBPIXELS: usize = 16;
@@ -16,10 +16,9 @@ const LANES: u64 = 0x00FF_00FF_00FF_00FF;
 // of one per row, which halves the drawing time in the spiral's ring order.
 const TILE_BITS: u32 = 6;
 const TILE: usize = 1 << TILE_BITS;
-// The hidden mask uses six prime-property bits, then one bit each for other primes/composites.
-const HIDE_OTHER_PRIME: u32 = 1 << 6;
-const HIDE_COMPOSITE: u32 = 1 << 7;
-const PRIME_TYPES: u32 = 0b11_1111;
+// Low byte: prime types. Next two bits: other primes and composites.
+const HIDE_OTHER_PRIME: u32 = 1 << 8;
+const HIDE_COMPOSITE: u32 = 1 << 9;
 
 // Dot records appended by Spiral::next_points. They stay in WASM memory, so drawing them again
 // for a filter, color or zoom change copies nothing.
@@ -93,7 +92,8 @@ impl Raster {
     }
 
     // Draw dots start..end. Pixel position = scale * spiral position + offset. `hidden` has one
-    // bit per prime property, plus bits for other primes and composites.
+    // bit per prime property, plus bits for other primes and composites. `palette` is the RGBA
+    // of every color key, as returned by palette().
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -105,8 +105,7 @@ impl Raster {
         offset_y: f32,
         radius: f32,
         hidden: u32,
-        scheme: Scheme,
-        dark: bool,
+        palette: &[u32],
     ) {
         let end = end.min(points.length());
         let words = &points.words[start.min(end) * WORDS..end * WORDS];
@@ -115,8 +114,8 @@ impl Raster {
             _ => Kernels::new(radius),
         };
         let paints = match self.paints.take() {
-            Some(paints) if paints.scheme == scheme && paints.dark == dark => paints,
-            _ => Paints::new(scheme, dark),
+            Some(paints) if paints.colors == palette => paints,
+            _ => Paints::new(palette),
         };
         let reach = radius.max(0.5) + 0.5;
         let (right, bottom) = (self.width as f32 + reach, self.height as f32 + reach);
@@ -126,18 +125,18 @@ impl Raster {
             if x <= -reach || y <= -reach || x >= right || y >= bottom {
                 continue;
             }
-            let [style, divisors, ..] = dot[3].to_le_bytes();
-            let is_hidden = if style == crate::colors::COMPOSITE {
+            let [flags, divisors, ..] = dot[3].to_le_bytes();
+            let is_hidden = if divisors != 1 {
                 hidden & HIDE_COMPOSITE != 0
-            } else if style == 0 {
+            } else if flags == 0 {
                 hidden & HIDE_OTHER_PRIME != 0
             } else {
-                u32::from(style) & !hidden & PRIME_TYPES == 0
+                u32::from(flags) & !hidden == 0
             };
             if is_hidden {
                 continue;
             }
-            let paint = &paints.paints[key(style, divisors)];
+            let paint = &paints.paints[key(flags, divisors)];
             match &kernels {
                 Some(kernels) => self.stamp(kernels, x, y, paint),
                 None => self.disc(x, y, reach, paint),
@@ -392,19 +391,21 @@ fn pack(lanes: u64) -> u32 {
     (lanes | (lanes >> 24)) as u32
 }
 
-// The paint for every palette key, kept while the scheme and theme stay the same.
+// The paint for every color key, kept while the palette stays the same. Keys missing from a
+// short palette paint nothing.
 struct Paints {
-    scheme: Scheme,
-    dark: bool,
+    colors: Vec<u32>,
     paints: Vec<Paint>,
 }
 
 impl Paints {
-    fn new(scheme: Scheme, dark: bool) -> Self {
+    fn new(palette: &[u32]) -> Self {
+        let paints = (0..KEYS)
+            .map(|key| Paint::new(palette.get(key).copied().unwrap_or(0)))
+            .collect();
         Self {
-            scheme,
-            dark,
-            paints: palette(scheme, dark).into_iter().map(Paint::new).collect(),
+            colors: palette.to_vec(),
+            paints,
         }
     }
 }
@@ -412,6 +413,7 @@ impl Paints {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colors::{palette, Scheme};
 
     fn record(x: f32, y: f32, style: u8, divisors: u8) -> [u32; WORDS] {
         [
@@ -446,8 +448,7 @@ mod tests {
                     0.0,
                     radius,
                     0,
-                    Scheme::Classic,
-                    false,
+                    &palette(Scheme::Classic, false, &[]),
                 );
                 let alpha: f32 = raster.pixels.iter().map(|p| (p >> 24) as f32).sum();
                 let ratio = alpha / 255.0 / (PI * radius * radius);
@@ -463,7 +464,7 @@ mod tests {
     fn draw_skips_hidden_styles_and_applies_the_dark_theme() {
         // The visible twin prime straddles the boundary between the first two tiles.
         let mut words = record(64.0, 4.0, 2, 1).to_vec();
-        words.extend(record(12.0, 4.0, crate::colors::COMPOSITE, 2));
+        words.extend(record(12.0, 4.0, 0, 2));
         let points = Points { words };
         let mut raster = Raster::new(72, 8);
         raster.draw(
@@ -475,8 +476,7 @@ mod tests {
             0.0,
             3.0,
             HIDE_COMPOSITE,
-            Scheme::Classic,
-            true,
+            &palette(Scheme::Classic, true, &[]),
         );
         let image = rgba(&mut raster);
         let pixel = |x: usize, y: usize| &image[(y * 72 + x) * 4..(y * 72 + x) * 4 + 4];
@@ -490,10 +490,12 @@ mod tests {
 
     #[test]
     fn prime_types_are_visible_when_any_matching_type_is_enabled() {
-        let mut words = record(8.0, 6.0, 3, 1).to_vec();
-        words.extend(record(20.0, 6.0, 1, 1));
+        let pair = crate::SIX_APART as u8;
+        let emirp = crate::EMIRP as u8;
+        let mut words = record(8.0, 6.0, pair | emirp, 1).to_vec();
+        words.extend(record(20.0, 6.0, pair, 1));
         words.extend(record(32.0, 6.0, 0, 1));
-        words.extend(record(44.0, 6.0, crate::colors::COMPOSITE, 2));
+        words.extend(record(44.0, 6.0, 0, 2));
         let points = Points { words };
         let mut raster = Raster::new(48, 12);
         raster.draw(
@@ -504,16 +506,12 @@ mod tests {
             0.0,
             0.0,
             2.0,
-            1 | HIDE_OTHER_PRIME,
-            Scheme::Classic,
-            false,
+            u32::from(pair) | HIDE_OTHER_PRIME,
+            &palette(Scheme::Classic, false, &[]),
         );
         let image = rgba(&mut raster);
         let alpha = |x: usize| image[(6 * 48 + x) * 4 + 3];
-        assert!(
-            alpha(8) > 0,
-            "a checked Twin type keeps a Mersenne/Twin prime"
-        );
+        assert!(alpha(8) > 0, "a checked Emirp type keeps a six-apart emirp");
         assert_eq!(alpha(20), 0, "a prime with no enabled type is hidden");
         assert_eq!(alpha(32), 0, "Other primes controls untyped primes");
         assert!(alpha(44) > 0, "prime filters do not hide composites");
@@ -527,20 +525,25 @@ mod tests {
             Scheme::Heat,
             Scheme::Mono,
             Scheme::Neon,
+            Scheme::Rainbow,
+            Scheme::Viridis,
+            Scheme::Ocean,
+            Scheme::TypeCount,
         ];
-        let styles = (0u8..64)
+        let styles = (0..=u8::MAX)
             .map(|style| (style, 1))
-            .chain((2..12).map(|d| (crate::colors::COMPOSITE, d)));
+            .chain((2..12).map(|d| (0, d)));
         for (style, divisors) in styles {
             let points = Points {
                 words: record(4.0, 4.0, style, divisors).to_vec(),
             };
             for scheme in schemes {
                 for dark in [false, true] {
+                    let colors = palette(scheme, dark, &[]);
                     let mut raster = Raster::new(8, 8);
-                    raster.draw(&points, 0, 1, 1.0, 0.0, 0.0, 3.0, 0, scheme, dark);
+                    raster.draw(&points, 0, 1, 1.0, 0.0, 0.0, 3.0, 0, &colors);
                     let pixel = raster.pixels[raster.index(4, 4)].to_le_bytes();
-                    let [r, g, b, a] = palette(scheme, dark)[key(style, divisors)].to_le_bytes();
+                    let [r, g, b, a] = colors[key(style, divisors)].to_le_bytes();
                     let premultiplied =
                         [r, g, b].map(|c| ((u32::from(c) * u32::from(a) + 127) / 255) as u8);
                     for (got, expected) in pixel.iter().zip(premultiplied.iter().chain([&a])) {
