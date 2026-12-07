@@ -24,12 +24,12 @@ let pointLayer;
 
 const toggleConfig = [
   { id: 'toggle-mersenne', className: 'mersenne' },
-  { id: 'toggle-prime', className: 'prime' },
   { id: 'toggle-twin', className: 'twin' },
   { id: 'toggle-safe', className: 'safe' },
   { id: 'toggle-germain', className: 'germain' },
   { id: 'toggle-cousin', className: 'cousin' },
   { id: 'toggle-balanced', className: 'balanced' },
+  { id: 'toggle-other-prime', className: 'other-prime' },
   { id: 'toggle-composite', className: 'composite' },
 ];
 
@@ -261,24 +261,37 @@ generateNumberSpiral();
 /**
  * Visualisation
  */
-function toggleClassDisplay(className, isChecked) {
-  if (pointLayer) {
-    pointLayer.setVisible(className, isChecked);
-    return;
+function applySvgVisibility() {
+  const circles = container.querySelectorAll('circle.spiral-number');
+  for (const circle of circles) {
+    let visible;
+    if (circle.classList.contains('composite')) {
+      visible = document.getElementById('toggle-composite').checked;
+    } else if (circle.classList.contains('other-prime')) {
+      visible = document.getElementById('toggle-other-prime').checked;
+    } else {
+      visible = toggleConfig.some(({ id, className }) =>
+        className !== 'composite'
+        && className !== 'other-prime'
+        && document.getElementById(id).checked
+        && circle.classList.contains(className));
+    }
+    circle.style.display = visible ? 'inline' : 'none';
   }
-  const display = isChecked ? 'inline' : 'none';
-  container.querySelectorAll(`.${className}`).forEach(element => element.style.display = display);
 }
 
 function updateToggles() {
-  toggleConfig.forEach(config => {
-    const checkbox = document.getElementById(config.id);
-    toggleClassDisplay(config.className, checkbox.checked);
-  });
+  if (pointLayer) {
+    toggleConfig.forEach(({ id, className }) => {
+      pointLayer.setVisible(className, document.getElementById(id).checked);
+    });
+  } else {
+    applySvgVisibility();
+  }
 }
 
-toggleConfig.forEach(config => {
-  document.getElementById(config.id).addEventListener('change', (event) => {
-    toggleClassDisplay(config.className, event.target.checked);
+toggleConfig.forEach(({ id }) => {
+  document.getElementById(id).addEventListener('change', () => {
+    updateToggles();
   });
 });

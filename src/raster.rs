@@ -16,9 +16,10 @@ const LANES: u64 = 0x00FF_00FF_00FF_00FF;
 // of one per row, which halves the drawing time in the spiral's ring order.
 const TILE_BITS: u32 = 6;
 const TILE: usize = 1 << TILE_BITS;
-// The hidden mask uses the six prime-property bits, then one bit each for prime/composite layers.
-const HIDE_PRIME: u32 = 1 << 6;
+// The hidden mask uses six prime-property bits, then one bit each for other primes/composites.
+const HIDE_OTHER_PRIME: u32 = 1 << 6;
 const HIDE_COMPOSITE: u32 = 1 << 7;
+const PRIME_TYPES: u32 = 0b11_1111;
 
 // Dot records appended by Spiral::next_points. They stay in WASM memory, so drawing them again
 // for a filter, color or zoom change copies nothing.
@@ -92,7 +93,7 @@ impl Raster {
     }
 
     // Draw dots start..end. Pixel position = scale * spiral position + offset. `hidden` has one
-    // bit per prime property, plus bits for the aggregate prime and composite layers.
+    // bit per prime property, plus bits for other primes and composites.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -128,8 +129,10 @@ impl Raster {
             let [style, divisors, ..] = dot[3].to_le_bytes();
             let is_hidden = if style == crate::colors::COMPOSITE {
                 hidden & HIDE_COMPOSITE != 0
+            } else if style == 0 {
+                hidden & HIDE_OTHER_PRIME != 0
             } else {
-                hidden & HIDE_PRIME != 0 || hidden & u32::from(style) != 0
+                u32::from(style) & !hidden & PRIME_TYPES == 0
             };
             if is_hidden {
                 continue;
@@ -483,6 +486,37 @@ mod tests {
         // Mirror-image edge pixels, up to the 1/16 pixel center quantization.
         assert!(pixel(64, 1)[3].abs_diff(pixel(63, 6)[3]) < 16);
         assert_eq!(pixel(12, 4), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn prime_types_are_visible_when_any_matching_type_is_enabled() {
+        let mut words = record(8.0, 6.0, 3, 1).to_vec();
+        words.extend(record(20.0, 6.0, 1, 1));
+        words.extend(record(32.0, 6.0, 0, 1));
+        words.extend(record(44.0, 6.0, crate::colors::COMPOSITE, 2));
+        let points = Points { words };
+        let mut raster = Raster::new(48, 12);
+        raster.draw(
+            &points,
+            0,
+            4,
+            1.0,
+            0.0,
+            0.0,
+            2.0,
+            1 | HIDE_OTHER_PRIME,
+            Scheme::Classic,
+            false,
+        );
+        let image = rgba(&mut raster);
+        let alpha = |x: usize| image[(6 * 48 + x) * 4 + 3];
+        assert!(
+            alpha(8) > 0,
+            "a checked Twin type keeps a Mersenne/Twin prime"
+        );
+        assert_eq!(alpha(20), 0, "a prime with no enabled type is hidden");
+        assert_eq!(alpha(32), 0, "Other primes controls untyped primes");
+        assert!(alpha(44) > 0, "prime filters do not hide composites");
     }
 
     #[test]

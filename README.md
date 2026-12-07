@@ -57,6 +57,9 @@ The sidebar holds every control. Type a limit and press Enter or Generate, or
 pick a 10k, 100k or 1M preset. The buttons at the bottom right zoom in, zoom
 out and fit the spiral. Clicking a dot opens a details card with its divisor
 count and prime types.
+The Layers controls are independent: a prime with several types stays visible
+while any matching type is enabled. **Other primes** controls only primes that
+have none of the listed types.
 
 The Layout menu places the numbers in different patterns. Changing it rebuilds
 the picture, and the choice is remembered in local storage. A short note under

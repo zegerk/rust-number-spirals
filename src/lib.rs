@@ -81,6 +81,7 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
     let safe = flags & SAFE != 0;
     let cousin = flags & COUSIN != 0;
     let balanced = flags & BALANCED != 0;
+    let other_prime = prime && flags == 0;
     let color = u32::from_be_bytes(colors::classic(divisors, flags));
     let kind = if prime { "prime" } else { "composite" };
     let style = if prime { flags as u8 } else { COMPOSITE };
@@ -88,6 +89,7 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
     let classes = [
         "spiral-number",
         kind,
+        if other_prime { "other-prime" } else { "" },
         if mersenne { "mersenne" } else { "" },
         if twin { "twin" } else { "" },
         if germain { "germain" } else { "" },
@@ -385,6 +387,58 @@ mod tests {
                 "is_balanced": true
             })
         );
+    }
+
+    #[test]
+    fn svg_distinguishes_untyped_primes_from_special_prime_types() {
+        let svg = generate_svg(1_000, Layout::Sacks);
+        let doc = Document::parse(&svg).unwrap();
+        let circles: Vec<_> = doc
+            .descendants()
+            .filter(|node| node.has_tag_name("circle"))
+            .collect();
+        let seven = circles
+            .iter()
+            .find(|circle| {
+                let data: Value =
+                    serde_json::from_str(circle.attribute("number-data").unwrap()).unwrap();
+                data["number"] == 7
+            })
+            .unwrap();
+        assert!(seven
+            .attribute("class")
+            .unwrap()
+            .split(' ')
+            .any(|c| c == "mersenne"));
+        assert!(!seven
+            .attribute("class")
+            .unwrap()
+            .split(' ')
+            .any(|c| c == "other-prime"));
+
+        let other_prime = circles
+            .iter()
+            .find(|circle| {
+                let data: Value =
+                    serde_json::from_str(circle.attribute("number-data").unwrap()).unwrap();
+                data["is_prime"] == true
+                    && [
+                        "is_mersenne",
+                        "is_twin",
+                        "is_germain",
+                        "is_safe",
+                        "is_cousin",
+                        "is_balanced",
+                    ]
+                    .iter()
+                    .all(|key| data[key] == false)
+            })
+            .unwrap();
+        assert!(other_prime
+            .attribute("class")
+            .unwrap()
+            .split(' ')
+            .any(|class| class == "other-prime"));
     }
 
     #[test]

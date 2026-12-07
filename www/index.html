@@ -728,14 +728,15 @@
         <h2 class="section-title" id="layers-title">Layers</h2>
         <div class="layers">
           <label class="layer">
-            <input type="checkbox" id="toggle-prime" checked>
-            <span class="layer-name">Primes</span>
-            <span class="swatch" aria-hidden="true" data-keys="0"></span>
-          </label>
-          <label class="layer">
             <input type="checkbox" id="toggle-composite" checked>
             <span class="layer-name">Composites</span>
             <span class="swatch" aria-hidden="true" data-keys="66 67 68 69 70" title="2 to 6 factors"></span>
+          </label>
+          <div class="layers-subtitle">Primes</div>
+          <label class="layer">
+            <input type="checkbox" id="toggle-other-prime" checked>
+            <span class="layer-name" title="Primes with none of the listed types">Other primes</span>
+            <span class="swatch" aria-hidden="true" data-keys="0"></span>
           </label>
           <div class="layers-subtitle">Prime types</div>
           <label class="layer">

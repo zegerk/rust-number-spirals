@@ -5,8 +5,9 @@ import { nextTask } from './tasks.js';
 const WORDS = 4;
 const SLICE = 2048;
 const FLAGS = { mersenne: 1, twin: 2, germain: 4, safe: 8, cousin: 16, balanced: 32 };
-const HIDE = { ...FLAGS, prime: 1 << 6, composite: 1 << 7 };
+const HIDE = { ...FLAGS, 'other-prime': 1 << 6, composite: 1 << 7 };
 const COMPOSITE = 64;
+const PRIME_TYPES = 63;
 
 function surface(width, height) {
   const canvas = document.createElement('canvas');
@@ -218,7 +219,9 @@ export class PointLayer {
       const metadata = words[i + 3], style = metadata & 255;
       const hidden = style === COMPOSITE
         ? this.hidden & HIDE.composite
-        : this.hidden & HIDE.prime || this.hidden & style;
+        : style === 0
+          ? this.hidden & HIDE['other-prime']
+          : (style & ~this.hidden & PRIME_TYPES) === 0;
       if (hidden) continue;
       return {
         number: words[i + 2], divisors: metadata >> 8, is_prime: style !== COMPOSITE,
