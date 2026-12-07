@@ -71,23 +71,30 @@ different prime when its decimal digits are reversed, like 13 and 31; 11 does
 not qualify. Partners need not be within the displayed range.
 
 The Layout menu places the numbers in different patterns. Changing it rebuilds
-the picture, and the choice is remembered in local storage. A short note under
-the menu says what to look for. `src/layout.rs` holds the position formulas:
+the picture, and the choice is remembered in local storage. Sunflower, Polar,
+Sacks and both grids also have contextual sliders with presets, exact numeric
+entry and reset; values are remembered per layout. Moving a slider repositions
+the existing point records and redraws them without repeating the prime sieve.
+A short note under the menu says what to look for. `src/layout.rs` holds the
+position formulas:
 
 - **Sacks spiral** (default): n at distance √n, turned √n full turns, so the
-  squares line up on one ray.
+  squares line up on one ray at 1×. Adjust turns per √n to change their angles.
 - **Ulam square spiral**: 1 in the middle, winding outward on a square grid.
   Primes cluster on diagonals.
 - **Sunflower**: n at distance √n, each number a golden angle further round.
+  Adjust the angle from 0° to 180°; 360°/7 gives seven repeating spokes.
 - **Polar plot**: n at distance n and angle n radians. Primes form spiral arms
-  near the middle and straight rays farther out.
+  near the middle and straight rays farther out. Adjust the angle step in
+  radians; exact steps of 2π/6 and 2π/30 give six and thirty repeating arms.
 - **Klauber triangle**: rows of 1, 3, 5, … numbers, each row ending on a
   square. Formulas such as n² + n + 41 run down vertical lines.
 - **Hexagonal spiral**: the Ulam spiral on a hex grid.
 - **Grid, mod 6** and **Grid, mod 30**: plain rows. The width is a multiple of
   6 or 30 close to √n, so the grid stays roughly square and each column holds
-  one remainder. Primes above 3 (or 5) fill only the columns coprime to 6 (or
-  30).
+  one remainder. Adjust the width in multiples of 6 or 30, or reset it to the
+  automatic width. Primes above 3 (or 5) fill only the columns coprime to 6
+  (or 30).
 
 The Shape menu draws each number as a dot, square or hexagon, on any layout.
 **Auto** (default) matches the layout's cells: squares for Ulam, Klauber and

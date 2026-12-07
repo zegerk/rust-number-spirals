@@ -342,6 +342,44 @@
         font-variant-numeric: tabular-nums;
       }
 
+      .parameter-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      .parameter-label .field-label {
+        margin: 0;
+      }
+
+      .parameter-label output {
+        margin-left: auto;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .parameter-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 92px;
+        gap: 10px;
+        align-items: center;
+      }
+
+      .parameter-value {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .parameter-presets {
+        flex-wrap: wrap;
+      }
+
+      .parameter-presets .chip {
+        flex: 1 0 auto;
+      }
+
       .range {
         display: block;
         width: 100%;
@@ -1055,6 +1093,19 @@
             </select>
           </div>
           <p class="hint" id="layout-hint"></p>
+          <div id="layout-parameter" hidden>
+            <div class="parameter-label">
+              <label class="field-label" id="layout-parameter-label" for="layout-parameter-range"></label>
+              <output id="layout-parameter-value" for="layout-parameter-range"></output>
+              <button class="chip" id="layout-parameter-reset" type="button" title="Reset layout parameter">Reset</button>
+            </div>
+            <div class="parameter-row">
+              <input class="range" type="range" id="layout-parameter-range">
+              <input class="control parameter-value" type="number" id="layout-parameter-number">
+            </div>
+            <div class="presets parameter-presets" id="layout-parameter-presets" role="group" aria-label="Layout parameter presets"></div>
+            <p class="hint" id="layout-parameter-hint"></p>
+          </div>
           <div class="shape-row">
             <div>
               <label class="field-label" for="shape">Shape</label>

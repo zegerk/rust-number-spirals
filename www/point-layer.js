@@ -50,14 +50,15 @@ function mipmaps(raster) {
   }
 }
 
-function paintInSlices(raster, count, paint, done) {
-  let cancelled = false;
+function paintInSlices(raster, count, paint, done, onCancel = () => {}) {
+  let isCancelled = false;
   (async () => {
     let start = 0;
     do {
       await nextTask();
-      if (cancelled) {
+      if (isCancelled) {
         raster.free();
+        onCancel();
         return;
       }
       const deadline = performance.now() + 6;
@@ -69,7 +70,7 @@ function paintInSlices(raster, count, paint, done) {
     } while (start < count);
     done(raster);
   })();
-  return () => { cancelled = true; };
+  return () => { isCancelled = true; };
 }
 
 export class PointLayer {
@@ -90,6 +91,7 @@ export class PointLayer {
     this.detail.canvas.className = 'point-detail';
     this.detail.canvas.style.opacity = '1';
     this.detail.canvas.hidden = true;
+    this.pendingLayout = null;
   }
 
   syncCanvases() {
@@ -173,16 +175,21 @@ export class PointLayer {
     const { detail, container } = this;
     const dpr = devicePixelRatio;
     const raster = new Raster(Math.round(container.clientWidth * dpr), Math.round(container.clientHeight * dpr));
-    this.cancelDetail = paintInSlices(raster, this.points.length,
+    let cancel;
+    cancel = paintInSlices(raster, this.points.length,
       (start, end) => this.paint(raster, matrix.a * dpr, matrix.e * dpr, matrix.f * dpr, start, end), () => {
-      this.cancelDetail = null;
+      if (this.cancelDetail === cancel) this.cancelDetail = null;
       detail.canvas.width = raster.width;
       detail.canvas.height = raster.height;
       showRaster(detail, raster);
       raster.free();
       detail.canvas.hidden = false;
       for (const level of this.levels) level.canvas.hidden = true;
+    }, () => {
+      if (this.cancelDetail === cancel) this.cancelDetail = null;
+      this.applyPendingLayout();
     });
+    this.cancelDetail = cancel;
   }
 
   setVisible(className, visible) {
@@ -208,6 +215,26 @@ export class PointLayer {
     else this.redraw(true);
   }
 
+  relayout(n, layout, parameter, onApplied) {
+    this.pendingLayout = { n, layout, parameter, onApplied };
+    clearTimeout(this.settleTimer);
+    if (this.cancelFilter) return;
+    if (this.cancelDetail) {
+      this.cancelDetail();
+      return;
+    }
+    this.applyPendingLayout();
+  }
+
+  applyPendingLayout() {
+    if (!this.pendingLayout || !this.points || this.cancelFilter || this.cancelDetail) return;
+    const { n, layout, parameter, onApplied } = this.pendingLayout;
+    this.pendingLayout = null;
+    this.radius = this.points.relayout(n, layout, parameter);
+    if (onApplied) onApplied(this.radius);
+    this.redraw();
+  }
+
   // Keep showing the current canvases until the replacement is fully painted.
   redraw(restyling = false) {
     if (!this.points || !this.points.length) return;
@@ -217,14 +244,28 @@ export class PointLayer {
     const raster = new Raster(this.side, this.side);
     const scale = this.side / this.extent;
     const { style } = this;
-    this.cancelFilter = paintInSlices(raster, this.points.length,
+    let cancel;
+    cancel = paintInSlices(raster, this.points.length,
       (start, end) => this.paint(raster, scale, 0, 0, start, end, style), () => {
-      this.cancelFilter = null;
+      if (this.cancelFilter === cancel) this.cancelFilter = null;
+      if (this.pendingLayout) {
+        this.restyling = false;
+        this.stale = false;
+        raster.free();
+        this.applyPendingLayout();
+        return;
+      }
       this.levels = mipmaps(raster);
       this.syncCanvases();
       this.move(this.matrix);
       if (this.stale) this.redraw(true);
+    }, () => {
+      if (this.cancelFilter === cancel) {
+        this.cancelFilter = null;
+        this.applyPendingLayout();
+      }
     });
+    this.cancelFilter = cancel;
     this.move(this.matrix);
   }
 
@@ -257,6 +298,7 @@ export class PointLayer {
   }
 
   destroy() {
+    this.pendingLayout = null;
     if (this.raster) this.raster.free();
     this.raster = null;
     if (this.points) this.points.free();

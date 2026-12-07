@@ -19,6 +19,14 @@ const schemeSelect = document.getElementById('color-scheme');
 const schemeHint = document.getElementById('scheme-hint');
 const layoutSelect = document.getElementById('layout');
 const layoutHint = document.getElementById('layout-hint');
+const layoutParameterPanel = document.getElementById('layout-parameter');
+const layoutParameterLabel = document.getElementById('layout-parameter-label');
+const layoutParameterRange = document.getElementById('layout-parameter-range');
+const layoutParameterNumber = document.getElementById('layout-parameter-number');
+const layoutParameterOutput = document.getElementById('layout-parameter-value');
+const layoutParameterReset = document.getElementById('layout-parameter-reset');
+const layoutParameterPresets = document.getElementById('layout-parameter-presets');
+const layoutParameterHint = document.getElementById('layout-parameter-hint');
 const shapeSelect = document.getElementById('shape');
 const sizeInput = document.getElementById('size');
 const sizeValue = document.getElementById('size-value');
@@ -29,6 +37,10 @@ let panZoom;
 let pointLayer;
 // The spiral on display, with the shape and size it was drawn with.
 let shown;
+let layoutParameter = 0;
+let parameterFrame = 0;
+let generating = false;
+let parameterBusy = false;
 
 const toggleConfig = [
   { id: 'toggle-mersenne', className: 'mersenne' },
@@ -57,15 +69,30 @@ function afterPaint() {
   });
 }
 
-function setGenerating(generating) {
-  for (const control of [generateButton, layoutSelect, ...presets]) control.disabled = generating;
-  exportButton.disabled = generating || !shown;
+function setGenerating(value) {
+  generating = value;
+  for (const control of [
+    generateButton, layoutSelect, ...presets, layoutParameterRange, layoutParameterNumber,
+    layoutParameterReset, ...layoutParameterPresets.children,
+  ]) {
+    control.disabled = value;
+  }
+  if (!value) updateParameterControls();
+  updateExportButton();
+}
+
+function updateExportButton() {
+  exportButton.disabled = generating || parameterBusy || !shown;
 }
 
 async function generateNumberSpiral() {
   if (!input.reportValidity()) return;
   const n = input.valueAsNumber;
   const layout = wasm.Layout[layoutSelect.value];
+  if (isGrid(layoutSelect.value) && layoutParameter > parameterBounds(layoutSelect.value, n).max) {
+    parameterReset();
+  }
+  const parameter = currentLayoutParameter();
   const style = dotStyle(layout);
   setGenerating(true);
   container.setAttribute('aria-busy', 'true');
@@ -77,13 +104,13 @@ async function generateNumberSpiral() {
   let nextLayer;
   try {
     await afterPaint();
-    spiral = new wasm.Spiral(n, layout, style.shape, style.size);
+    spiral = new wasm.Spiral(n, layout, style.shape, style.size, parameter);
     const total = spiral.remaining;
     progress.max = Math.max(total, 1);
     progress.value = 0;
 
     const template = document.createElement('template');
-    template.innerHTML = wasm.generate_svg(0, layout, style.shape, style.size);
+    template.innerHTML = wasm.generate_svg_with_parameter(0, layout, style.shape, style.size, parameter);
     const svg = template.content.firstElementChild;
     const viewBoxWidth = svg.viewBox.baseVal.width;
     const viewBoxHeight = svg.viewBox.baseVal.height;
@@ -115,7 +142,7 @@ async function generateNumberSpiral() {
     } else {
       container.replaceChildren(svg);
     }
-    shown = { n, layout, svg, viewport, ...style };
+    shown = { n, layout, parameter, radius: spiral.radius, svg, viewport, ...style };
     applyColors();
     panZoom = svgPanZoom(svg, {
       viewportSelector: viewport,
@@ -124,15 +151,8 @@ async function generateNumberSpiral() {
     panZoom.resize();
     panZoom.fit();
     panZoom.center();
-    const fitScale = Math.min(
-      svg.clientWidth / viewBoxWidth,
-      svg.clientHeight / viewBoxHeight,
-    );
-    const fittedZoom = panZoom.getZoom();
-    panZoom.setMaxZoom(Math.max(
-      fittedZoom,
-      fittedZoom * MAX_DOT_DIAMETER / (2 * spiral.radius * fitScale),
-    ));
+    shown.fittedZoom = panZoom.getZoom();
+    updateMaximumZoom(spiral.radius);
     updateToggles();
     // The shape controls stay usable while a spiral is built.
     applyShape();
@@ -145,6 +165,7 @@ async function generateNumberSpiral() {
     if (spiral) spiral.free();
     if (nextLayer && nextLayer !== pointLayer) nextLayer.destroy();
     container.removeAttribute('aria-busy');
+    parameterBusy = false;
     setGenerating(false);
   }
 }
@@ -158,7 +179,10 @@ function syncPresets() {
   for (const preset of presets) preset.setAttribute('aria-pressed', String(input.valueAsNumber === Number(preset.dataset.n)));
 }
 
-input.addEventListener('input', syncPresets);
+input.addEventListener('input', () => {
+  syncPresets();
+  updateParameterControls();
+});
 for (const preset of presets) {
   preset.addEventListener('click', () => {
     input.value = preset.dataset.n;
@@ -192,6 +216,20 @@ function showNumber(data) {
     }
   }
   inspector.hidden = false;
+}
+
+function updateMaximumZoom(radius) {
+  if (!panZoom || !shown) return;
+  const fitScale = Math.min(
+    shown.svg.clientWidth / shown.svg.viewBox.baseVal.width,
+    shown.svg.clientHeight / shown.svg.viewBox.baseVal.height,
+  );
+  const maxZoom = Math.max(
+    shown.fittedZoom,
+    shown.fittedZoom * MAX_DOT_DIAMETER / (2 * radius * fitScale),
+  );
+  panZoom.setMaxZoom(maxZoom);
+  if (panZoom.getZoom() > maxZoom) panZoom.zoom(maxZoom, true);
 }
 
 // SVG shapes call this from their onclick attribute.
@@ -384,17 +422,254 @@ function showHint(select, hint) {
   hint.textContent = select.selectedOptions[0].dataset.hint;
 }
 
+const GOLDEN_TURNS = 0.3819660112501051;
+const PARAMETER_CONFIG = {
+  Sacks: {
+    label: 'Turns per √n', unit: '×', min: 0.05, max: 4, step: 0.01,
+    presets: [{ label: '½', value: 0.5 }, { label: '1', value: 1 }, { label: '2', value: 2 }],
+    hint: value => value === 1
+      ? 'At 1×, square numbers line up on a ray. Other rates change their angle; rational rates can make several repeating rays.'
+      : `Each √n step turns ${formatNumber(value, 2)} times; rational rates can make several repeating square-number rays.`,
+  },
+  Sunflower: {
+    label: 'Angle per number', unit: '°', min: 0, max: 180, step: 0.001,
+    presets: [
+      { label: 'Golden', value: GOLDEN_TURNS * 360 },
+      { label: '360°/7', value: 360 / 7 },
+      { label: '90°', value: 90 },
+      { label: '137.6°', value: 137.6 },
+    ],
+    hint: value => Math.abs(value - GOLDEN_TURNS * 360) < 1e-8
+      ? 'The golden angle is 137.508°. Its Fibonacci near-repeats make the sunflower pattern.'
+      : Math.abs(value - 360 / 7) < 1e-8
+        ? 'Every 7th number returns to the same direction, making 7 repeating spokes.'
+        : 'Change the turn per number to reveal repeating spokes and near-repeating arms.',
+  },
+  Polar: {
+    label: 'Angle step per number', unit: 'rad', min: 0.001, max: Math.PI, step: 0.001,
+    presets: [
+      { label: '1 rad', value: 1 },
+      { label: '6 arms', value: Math.PI / 3 },
+      { label: '30 arms', value: Math.PI / 15 },
+      { label: 'Golden', value: Math.PI * 2 * GOLDEN_TURNS },
+    ],
+    hint: value => Math.abs(value - 1) < 1e-8
+      ? 'At 1 radian, near-repeats at 6, 44 and 710 numbers create arms at different scales.'
+      : 'Steps near a fraction of a full turn form arms; the presets show exact 6- and 30-arm repeats.',
+  },
+  Grid6: {
+    label: 'Columns', unit: 'cols', min: 6, step: 6,
+    presets: [{ label: 'Auto', value: 0 }, { label: '6', value: 6 }, { label: '210', value: 210 }],
+  },
+  Grid30: {
+    label: 'Columns', unit: 'cols', min: 30, step: 30,
+    presets: [{ label: 'Auto', value: 0 }, { label: '30', value: 30 }, { label: '210', value: 210 }],
+  },
+};
+
+function isGrid(layout) {
+  return layout === 'Grid6' || layout === 'Grid30';
+}
+
+function parameterBounds(layout, n = input.valueAsNumber) {
+  const config = PARAMETER_CONFIG[layout];
+  if (!config) return null;
+  if (isGrid(layout)) {
+    const count = Number.isFinite(n) ? Math.max(1, n) : 1;
+    return { min: config.min, max: Math.max(config.min, Math.ceil(4 * Math.sqrt(count) / config.step) * config.step) };
+  }
+  return { min: config.min, max: config.max };
+}
+
+function currentLayoutParameter() {
+  return layoutParameter;
+}
+
+function displayParameter(layout, parameter, n = input.valueAsNumber) {
+  if (layout === 'Sunflower') return parameter * 360;
+  if (isGrid(layout)) return wasm.effective_layout_parameter(wasm.Layout[layout], n, parameter);
+  return parameter;
+}
+
+function formatNumber(value, digits = 3) {
+  return Number(value.toFixed(digits)).toString();
+}
+
+function formatParameter(layout, parameter, n) {
+  const config = PARAMETER_CONFIG[layout];
+  if (!config) return '';
+  if (isGrid(layout)) {
+    const width = displayParameter(layout, parameter, n);
+    return parameter === 0 ? `Auto (${width} columns)` : `${width} columns`;
+  }
+  const value = displayParameter(layout, parameter, n);
+  const suffix = config.unit === '°' ? '°' : ` ${config.unit}`;
+  return `${formatNumber(value, 3)}${suffix}`;
+}
+
+function parameterFromStorage(layout, n) {
+  const config = PARAMETER_CONFIG[layout];
+  if (!config) return 0;
+  let saved;
+  try {
+    saved = localStorage.getItem(`layout-param:${layout}`);
+  } catch (error) {
+    return wasm.default_layout_parameter(wasm.Layout[layout]);
+  }
+  if (saved === null) return wasm.default_layout_parameter(wasm.Layout[layout]);
+  if (isGrid(layout) && saved === 'auto') return 0;
+  const value = Number(saved);
+  const { min, max } = parameterBounds(layout, n);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    return wasm.default_layout_parameter(wasm.Layout[layout]);
+  }
+  if (isGrid(layout) && value % config.step !== 0) {
+    return wasm.default_layout_parameter(wasm.Layout[layout]);
+  }
+  if (layout === 'Sunflower' && Math.abs(value - GOLDEN_TURNS * 360) < 1e-10) {
+    return wasm.default_layout_parameter(wasm.Layout[layout]);
+  }
+  return layout === 'Sunflower' ? value / 360 : value;
+}
+
+function persistLayoutParameter(layout, parameter) {
+  const display = displayParameter(layout, parameter);
+  const value = isGrid(layout) && parameter === 0 ? 'auto' : String(display);
+  store(`layout-param:${layout}`, value);
+}
+
+function updateParameterControls() {
+  const layout = layoutSelect.value;
+  const config = PARAMETER_CONFIG[layout];
+  layoutParameterPanel.hidden = !config;
+  if (!config) return;
+
+  const { min, max } = parameterBounds(layout);
+  const value = displayParameter(layout, layoutParameter);
+  const sliderValue = Math.max(min, Math.min(max, value));
+  layoutParameterLabel.textContent = config.label;
+  layoutParameterRange.min = min;
+  layoutParameterRange.max = max;
+  layoutParameterRange.step = config.step;
+  layoutParameterRange.value = sliderValue;
+  layoutParameterNumber.min = min;
+  layoutParameterNumber.max = max;
+  layoutParameterNumber.step = isGrid(layout) ? config.step : 'any';
+  layoutParameterNumber.value = formatNumber(value, 8);
+  layoutParameterNumber.setAttribute('aria-label', `${config.label} value`);
+  layoutParameterNumber.setAttribute('aria-describedby', 'layout-parameter-hint');
+  layoutParameterRange.setAttribute('aria-describedby', 'layout-parameter-hint');
+  layoutParameterOutput.textContent = formatParameter(layout, layoutParameter, input.valueAsNumber);
+  layoutParameterHint.textContent = config.hint
+    ? config.hint(value)
+    : `Each column holds one remainder mod ${config.step}; the width stays a multiple of ${config.step}.`;
+  layoutParameterReset.disabled = Math.abs(
+    layoutParameter - wasm.default_layout_parameter(wasm.Layout[layout]),
+  ) < 1e-12;
+
+  layoutParameterPresets.replaceChildren(...config.presets
+    .filter(preset => !isGrid(layout) || preset.value === 0 || preset.value <= max)
+    .map(preset => {
+      const button = document.createElement('button');
+      button.className = 'chip';
+      button.type = 'button';
+      button.textContent = preset.label;
+      button.dataset.value = preset.value;
+      button.setAttribute('aria-pressed', String(
+        layoutParameter === (layout === 'Sunflower' ? preset.value / 360 : preset.value),
+      ));
+      return button;
+    }));
+}
+
+function setLayoutParameterFromDisplay(value, persist = true) {
+  const layout = layoutSelect.value;
+  const config = PARAMETER_CONFIG[layout];
+  if (!config) return;
+  const { min, max } = parameterBounds(layout);
+  const autoGrid = isGrid(layout) && value === 0;
+  if (!Number.isFinite(value) || (!autoGrid && (value < min || value > max))
+      || (isGrid(layout) && !autoGrid && value % config.step !== 0)) {
+    updateParameterControls();
+    return;
+  }
+  const next = layout === 'Sunflower' && Math.abs(value - GOLDEN_TURNS * 360) < 1e-10
+    ? wasm.default_layout_parameter(wasm.Layout[layout])
+    : layout === 'Sunflower' ? value / 360 : value;
+  const changed = next !== layoutParameter;
+  layoutParameter = next;
+  if (persist) persistLayoutParameter(layout, layoutParameter);
+  updateParameterControls();
+  if (changed && shown && shown.layout === wasm.Layout[layout]) {
+    parameterBusy = true;
+    updateExportButton();
+    parameterFrame ||= requestAnimationFrame(() => {
+      parameterFrame = 0;
+      applyLayoutParameter();
+    });
+  }
+}
+
+function parameterReset() {
+  const layout = layoutSelect.value;
+  const next = wasm.default_layout_parameter(wasm.Layout[layout]);
+  const changed = next !== layoutParameter;
+  layoutParameter = next;
+  try {
+    localStorage.removeItem(`layout-param:${layout}`);
+  } catch (error) {
+    // The default still applies for this page.
+  }
+  updateParameterControls();
+  if (changed && shown && shown.layout === wasm.Layout[layout]) {
+    parameterBusy = true;
+    updateExportButton();
+    parameterFrame ||= requestAnimationFrame(() => {
+      parameterFrame = 0;
+      applyLayoutParameter();
+    });
+  }
+}
+
+layoutParameterRange.addEventListener('input', () => {
+  setLayoutParameterFromDisplay(layoutParameterRange.valueAsNumber);
+});
+layoutParameterNumber.addEventListener('change', () => {
+  if (!layoutParameterNumber.reportValidity()) {
+    updateParameterControls();
+    return;
+  }
+  setLayoutParameterFromDisplay(layoutParameterNumber.valueAsNumber);
+});
+layoutParameterNumber.addEventListener('keydown', event => {
+  if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  const config = PARAMETER_CONFIG[layoutSelect.value];
+  const step = config.step * (event.shiftKey ? 10 : event.altKey ? 0.01 : 1);
+  setLayoutParameterFromDisplay(layoutParameterNumber.valueAsNumber
+    + (event.key === 'ArrowUp' ? step : -step));
+});
+layoutParameterPresets.addEventListener('click', event => {
+  const button = event.target.closest('button[data-value]');
+  if (button) setLayoutParameterFromDisplay(Number(button.dataset.value));
+});
+layoutParameterReset.addEventListener('click', parameterReset);
+
 try {
   layoutSelect.value = localStorage.getItem('layout') || 'Sacks';
 } catch (error) {
   // Keep the default layout.
 }
 if (wasm.Layout[layoutSelect.value] === undefined) layoutSelect.value = 'Sacks';
+layoutParameter = parameterFromStorage(layoutSelect.value);
 showHint(layoutSelect, layoutHint);
+updateParameterControls();
 layoutSelect.addEventListener('change', () => {
   store('layout', layoutSelect.value);
   showHint(layoutSelect, layoutHint);
   showAutoShape();
+  layoutParameter = parameterFromStorage(layoutSelect.value);
+  updateParameterControls();
   generateNumberSpiral();
 });
 
@@ -416,7 +691,7 @@ function applyShape() {
     pointLayer.setStyle(style);
   } else if (style.shape !== shown.shape || style.size !== shown.size) {
     // Replace the shapes inside the zoomed viewport, which keeps the view.
-    const spiral = new wasm.Spiral(shown.n, shown.layout, style.shape, style.size);
+    const spiral = new wasm.Spiral(shown.n, shown.layout, style.shape, style.size, shown.parameter);
     try {
       shown.viewport.innerHTML = spiral.next_batch(spiral.remaining);
     } finally {
@@ -426,6 +701,36 @@ function applyShape() {
     applySvgVisibility();
   }
   shown.svg.classList.toggle('tiles', style.fills && style.size === 1);
+}
+
+function applyLayoutParameter() {
+  if (!shown || generating || shown.layout !== wasm.Layout[layoutSelect.value]) {
+    parameterBusy = false;
+    updateExportButton();
+    return;
+  }
+  shown.parameter = layoutParameter;
+  if (pointLayer) {
+    pointLayer.relayout(shown.n, shown.layout, shown.parameter, radius => {
+      shown.radius = radius;
+      updateMaximumZoom(radius);
+      parameterBusy = false;
+      updateExportButton();
+    });
+    return;
+  }
+
+  const spiral = new wasm.Spiral(shown.n, shown.layout, shown.shape, shown.size, shown.parameter);
+  try {
+    shown.viewport.innerHTML = spiral.next_batch(spiral.remaining);
+    shown.radius = spiral.radius;
+  } finally {
+    spiral.free();
+  }
+  applySvgVisibility();
+  updateMaximumZoom(shown.radius);
+  parameterBusy = false;
+  updateExportButton();
 }
 
 function showAutoShape() {
@@ -509,14 +814,15 @@ toggleConfig.forEach(({ id }) => {
 // What export.js draws: the spiral on display with the current layers, shape and colors.
 function exportScene() {
   if (!shown) return null;
-  const { n, layout } = shown;
+  const { n, layout, parameter } = shown;
   const { shape, size, fills } = pointLayer ? pointLayer.style : shown;
+  const layoutKey = layoutSelect.querySelector(`option[value="${wasm.Layout[layout]}"]`).value;
   let points, radius, release = () => {};
   if (pointLayer) {
     ({ points, radius } = pointLayer);
   } else {
     // Small spirals are SVG elements, so lay out their dots again.
-    const spiral = new wasm.Spiral(n, layout, shape, size);
+    const spiral = new wasm.Spiral(n, layout, shape, size, parameter);
     try {
       radius = spiral.radius;
       points = new wasm.Points(spiral.remaining);
@@ -556,7 +862,17 @@ function exportScene() {
   return {
     n,
     layoutId: wasm.Layout[layout],
-    layoutName: layoutSelect.querySelector(`option[value="${wasm.Layout[layout]}"]`).textContent,
+    layoutName: `${layoutSelect.querySelector(`option[value="${wasm.Layout[layout]}"]`).textContent}`
+      + (PARAMETER_CONFIG[layoutKey] ? ` · ${formatParameter(layoutKey, parameter, n)}` : ''),
+    parameterSlug: PARAMETER_CONFIG[layoutKey]
+      ? isGrid(layoutKey)
+        ? `width-${parameter === 0 ? 'auto' : displayParameter(layoutKey, parameter, n)}`
+        : layoutKey === 'Sunflower'
+          ? `deg-${formatNumber(parameter * 360, 6).replace('.', '-')}`
+          : layoutKey === 'Polar'
+            ? `rad-${formatNumber(parameter, 6).replace('.', '-')}`
+            : `turns-${formatNumber(parameter, 4).replace('.', '-')}`
+      : '',
     points, radius, release, shape, size, fills, hidden, legend, bounds, view,
     palette: dark => wasm.palette(currentScheme(), dark, tuning(dark)),
   };

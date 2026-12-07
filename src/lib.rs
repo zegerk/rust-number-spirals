@@ -7,8 +7,8 @@ mod raster;
 use colors::PRIME_STYLES;
 pub use colors::{palette, Scheme};
 pub use export::svg_shapes;
-use layout::Geometry;
 pub use layout::{auto_shape, fills_cells, Layout, Shape};
+use layout::{Geometry, LayoutParameter};
 pub use raster::{Points, Raster};
 
 // The WebAssembly memory, for views of Points and Raster::image without a copy.
@@ -174,16 +174,18 @@ pub struct Spiral {
 
 #[wasm_bindgen]
 impl Spiral {
-    // `size` scales the layout's radius; at 1 the shapes of cell layouts touch.
+    // `size` scales the layout's radius; at 1 the shapes of cell layouts touch. `parameter`
+    // uses turns for Sacks/Sunflower, radians for Polar, and columns for grids (0 means auto).
     #[wasm_bindgen(constructor)]
-    pub fn new(n: u32, layout: Layout, shape: Shape, size: f64) -> Self {
+    pub fn new(n: u32, layout: Layout, shape: Shape, size: f64, parameter: f64) -> Self {
         let n = n as usize;
         // Germain and next-prime classifications read up to 2*n + 1, inclusive.
         let len = n
             .checked_mul(2)
             .and_then(|v| v.checked_add(2))
             .expect("sieve size overflow");
-        let geometry = Geometry::new(layout, n);
+        let geometry =
+            Geometry::with_parameter(layout, n, LayoutParameter::new(layout, n, parameter));
         let half = geometry.radius * size;
         // A pointy-top hexagon's half height is its circumradius, 2 / √3 times the apothem.
         let corner = half * 2.0 / 3f64.sqrt();
@@ -246,6 +248,19 @@ impl Spiral {
         let mut svg = String::with_capacity(count.checked_mul(320).expect("SVG size overflow"));
         self.append_dots(&mut svg, count);
         svg
+    }
+}
+
+impl Spiral {
+    #[cfg(test)]
+    fn new_default(n: u32, layout: Layout, shape: Shape, size: f64) -> Self {
+        Self::new(
+            n,
+            layout,
+            shape,
+            size,
+            LayoutParameter::default_value(layout),
+        )
     }
 }
 
@@ -321,11 +336,28 @@ impl Spiral {
 
 #[wasm_bindgen]
 pub fn generate_svg(n: u32, layout: Layout, shape: Shape, size: f64) -> String {
+    generate_svg_with_parameter(
+        n,
+        layout,
+        shape,
+        size,
+        LayoutParameter::default_value(layout),
+    )
+}
+
+#[wasm_bindgen]
+pub fn generate_svg_with_parameter(
+    n: u32,
+    layout: Layout,
+    shape: Shape,
+    size: f64,
+    parameter: f64,
+) -> String {
     if n < 2 {
         return format!("{ROOT}/>");
     }
     let mut svg = String::with_capacity((n as usize).checked_mul(320).expect("SVG size overflow"));
-    let mut spiral = Spiral::new(n, layout, shape, size);
+    let mut spiral = Spiral::new(n, layout, shape, size, parameter);
     svg.push_str(ROOT);
     svg.push('>');
     spiral.append_dots(&mut svg, spiral.remaining);
@@ -343,7 +375,7 @@ mod tests {
     fn canvas_points_match_svg_geometry_color_and_metadata_in_draw_order() {
         let svg = generate_svg(32, Layout::Sacks, Shape::Dot, 1.0);
         let doc = Document::parse(&svg).unwrap();
-        let mut spiral = Spiral::new(32, Layout::Sacks, Shape::Dot, 1.0);
+        let mut spiral = Spiral::new_default(32, Layout::Sacks, Shape::Dot, 1.0);
         let mut points = Points::new(0);
         spiral.next_points(&mut points, 12);
         spiral.next_points(&mut points, 32);
@@ -374,6 +406,7 @@ mod tests {
             ] {
                 assert_eq!(data[key], style & bit != 0);
             }
+
             for (attr, bits) in [("cx", dot[0]), ("cy", dot[1])] {
                 assert_eq!(
                     circle.attribute(attr).unwrap().parse::<f32>().unwrap(),
@@ -392,8 +425,66 @@ mod tests {
     }
 
     #[test]
+    fn relayout_matches_fresh_points_without_changing_metadata_or_order() {
+        for (layout, parameter) in [
+            (Layout::Sacks, 2.0),
+            (Layout::Sunflower, 0.5),
+            (Layout::Polar, std::f64::consts::PI),
+            (Layout::Grid6, 42.0),
+            (Layout::Grid30, 210.0),
+        ] {
+            let mut original = Spiral::new_default(2000, layout, Shape::Dot, 1.0);
+            let mut points = Points::new(original.remaining());
+            original.next_points(&mut points, original.remaining());
+            let metadata: Vec<_> = points
+                .words
+                .as_chunks::<{ raster::WORDS }>()
+                .0
+                .iter()
+                .map(|dot| [dot[2], dot[3]])
+                .collect();
+
+            points.relayout(2000, layout, parameter);
+
+            let mut expected = Spiral::new(2000, layout, Shape::Dot, 1.0, parameter);
+            let mut expected_points = Points::new(expected.remaining());
+            expected.next_points(&mut expected_points, expected.remaining());
+            assert_eq!(points.words, expected_points.words, "{layout:?}");
+            assert_eq!(
+                metadata,
+                points
+                    .words
+                    .as_chunks::<{ raster::WORDS }>()
+                    .0
+                    .iter()
+                    .map(|dot| [dot[2], dot[3]])
+                    .collect::<Vec<_>>(),
+                "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn relayout_with_default_parameter_keeps_position_bits() {
+        for layout in [
+            Layout::Sacks,
+            Layout::Sunflower,
+            Layout::Polar,
+            Layout::Grid6,
+            Layout::Grid30,
+        ] {
+            let mut spiral = Spiral::new_default(1000, layout, Shape::Dot, 1.0);
+            let mut points = Points::new(spiral.remaining());
+            spiral.next_points(&mut points, spiral.remaining());
+            let before = points.words.clone();
+            points.relayout(1000, layout, LayoutParameter::default_value(layout));
+            assert_eq!(before, points.words, "{layout:?}");
+        }
+    }
+
+    #[test]
     fn batches_resume_across_layers_and_stop_at_the_last_dot() {
-        let mut spiral = Spiral::new(8, Layout::Sacks, Shape::Dot, 1.0);
+        let mut spiral = Spiral::new_default(8, Layout::Sacks, Shape::Dot, 1.0);
         let mut svg = format!("{ROOT}>");
         for expected in [5, 3, 1, 0] {
             let before = spiral.remaining();
@@ -405,7 +496,7 @@ mod tests {
         assert!(spiral.next_batch(2).is_empty());
         svg.push_str("\n</svg>");
         assert_eq!(svg, generate_svg(8, Layout::Sacks, Shape::Dot, 1.0));
-        assert!(Spiral::new(1, Layout::Sacks, Shape::Dot, 1.0)
+        assert!(Spiral::new_default(1, Layout::Sacks, Shape::Dot, 1.0)
             .next_batch(2)
             .is_empty());
     }
@@ -418,7 +509,7 @@ mod tests {
         ] {
             let doc_text = generate_svg(40, layout, shape, size);
             let doc = Document::parse(&doc_text).unwrap();
-            let mut spiral = Spiral::new(40, layout, shape, size);
+            let mut spiral = Spiral::new_default(40, layout, shape, size);
             let half = spiral.radius() * size;
             let mut points = Points::new(0);
             spiral.next_points(&mut points, 40);

@@ -1,5 +1,5 @@
 use crate::colors::{key, KEYS};
-use crate::layout::Shape;
+use crate::layout::{Geometry, Layout, LayoutParameter, Shape};
 use std::f32::consts::PI;
 use wasm_bindgen::prelude::*;
 
@@ -83,6 +83,20 @@ impl Points {
             ];
         }
         bounds.to_vec()
+    }
+
+    pub fn relayout(&mut self, n: u32, layout: Layout, parameter: f64) -> f64 {
+        let geometry = Geometry::with_parameter(
+            layout,
+            n as usize,
+            LayoutParameter::new(layout, n as usize, parameter),
+        );
+        for dot in self.words.as_chunks_mut::<WORDS>().0 {
+            let [x, y] = geometry.position(dot[2] as usize);
+            dot[0] = (x as f32).to_bits();
+            dot[1] = (y as f32).to_bits();
+        }
+        geometry.radius
     }
 }
 

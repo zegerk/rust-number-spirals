@@ -588,7 +588,8 @@ export function initExport(button, getScene) {
     if (job || !scene) return;
     const chosen = options();
     const { palette, page: layout } = page(chosen);
-    const name = `prime-spiral-${scene.layoutId.toLowerCase()}-${scene.n}-${chosen.paper}`
+    const parameter = scene.parameterSlug ? `-${scene.parameterSlug}` : '';
+    const name = `prime-spiral-${scene.layoutId.toLowerCase()}${parameter}-${scene.n}-${chosen.paper}`
       + `${chosen.area === 'view' ? '-detail' : ''}.${chosen.format}`;
     job = {
       cancelled: false,
