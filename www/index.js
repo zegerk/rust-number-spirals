@@ -113,7 +113,6 @@ async function generateNumberSpiral() {
     template.innerHTML = wasm.generate_svg_with_parameter(0, layout, style.shape, style.size, parameter);
     const svg = template.content.firstElementChild;
     const viewBoxWidth = svg.viewBox.baseVal.width;
-    const viewBoxHeight = svg.viewBox.baseVal.height;
     if (n >= 10000) {
       nextLayer = new PointLayer(total, spiral.radius, viewBoxWidth, container, { ...style, palette: currentPalette() });
     }
@@ -148,11 +147,7 @@ async function generateNumberSpiral() {
       viewportSelector: viewport,
       onUpdatedCTM: matrix => { if (nextLayer) nextLayer.move(matrix); },
     });
-    panZoom.resize();
-    panZoom.fit();
-    panZoom.center();
-    shown.fittedZoom = panZoom.getZoom();
-    updateMaximumZoom(spiral.radius);
+    fitView();
     updateToggles();
     // The shape controls stay usable while a spiral is built.
     applyShape();
@@ -197,12 +192,15 @@ syncPresets();
  */
 document.getElementById('zoom-in').addEventListener('click', () => { if (panZoom) panZoom.zoomBy(1.5); });
 document.getElementById('zoom-out').addEventListener('click', () => { if (panZoom) panZoom.zoomBy(1 / 1.5); });
-document.getElementById('zoom-fit').addEventListener('click', () => {
+document.getElementById('zoom-fit').addEventListener('click', fitView);
+
+function fitView() {
   if (!panZoom) return;
   panZoom.resize();
   panZoom.fit();
   panZoom.center();
-});
+  updateMaximumZoom(shown.radius);
+}
 
 function showNumber(data) {
   for (const property in data) {
@@ -219,17 +217,12 @@ function showNumber(data) {
 }
 
 function updateMaximumZoom(radius) {
-  if (!panZoom || !shown) return;
-  const fitScale = Math.min(
-    shown.svg.clientWidth / shown.svg.viewBox.baseVal.width,
-    shown.svg.clientHeight / shown.svg.viewBox.baseVal.height,
-  );
-  const maxZoom = Math.max(
-    shown.fittedZoom,
-    shown.fittedZoom * MAX_DOT_DIAMETER / (2 * radius * fitScale),
-  );
+  // svg-pan-zoom removes the SVG's viewBox attribute but keeps its original dimensions.
+  const { width, height, viewBox } = panZoom.getSizes();
+  const fitScale = Math.min(width / viewBox.width, height / viewBox.height);
+  const maxZoom = Math.max(1, MAX_DOT_DIAMETER / (2 * radius * fitScale));
   panZoom.setMaxZoom(maxZoom);
-  if (panZoom.getZoom() > maxZoom) panZoom.zoom(maxZoom, true);
+  if (panZoom.getZoom() > maxZoom) panZoom.zoom(maxZoom);
 }
 
 // SVG shapes call this from their onclick attribute.

@@ -57,8 +57,9 @@ in short tasks, so the page stays responsive.
 
 The sidebar holds every control. Type a limit and press Enter or Generate, or
 pick a 10k, 100k or 1M preset. The buttons at the bottom right zoom in, zoom
-out and fit the spiral. Clicking a number opens a details card with its divisor
-count and prime types.
+out and fit the spiral. From the fitted view, you can zoom in until a dot at
+100% size is 300 screen pixels across. Clicking a number opens a details card
+with its divisor count and prime types.
 Hover or activate the info button beside any prime type in Layers to see a
 definition, an example, and a Wikipedia link without changing the filter.
 The underlined type names in the dot details open the same explanations.
