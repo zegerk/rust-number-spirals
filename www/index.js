@@ -17,11 +17,16 @@ const schemeSelect = document.getElementById('color-scheme');
 const schemeHint = document.getElementById('scheme-hint');
 const layoutSelect = document.getElementById('layout');
 const layoutHint = document.getElementById('layout-hint');
-// Colors for the color-<key> classes of SVG circles.
+const shapeSelect = document.getElementById('shape');
+const sizeInput = document.getElementById('size');
+const sizeValue = document.getElementById('size-value');
+// Colors for the color-<key> classes of SVG shapes.
 const dotColors = document.head.appendChild(document.createElement('style'));
 const MAX_DOT_DIAMETER = 300;
 let panZoom;
 let pointLayer;
+// The spiral on display, with the shape and size it was drawn with.
+let shown;
 
 const toggleConfig = [
   { id: 'toggle-mersenne', className: 'mersenne' },
@@ -58,6 +63,7 @@ async function generateNumberSpiral() {
   if (!input.reportValidity()) return;
   const n = input.valueAsNumber;
   const layout = wasm.Layout[layoutSelect.value];
+  const style = dotStyle(layout);
   setGenerating(true);
   container.setAttribute('aria-busy', 'true');
   status.hidden = false;
@@ -68,17 +74,19 @@ async function generateNumberSpiral() {
   let nextLayer;
   try {
     await afterPaint();
-    spiral = new wasm.Spiral(n, layout);
+    spiral = new wasm.Spiral(n, layout, style.shape, style.size);
     const total = spiral.remaining;
     progress.max = Math.max(total, 1);
     progress.value = 0;
 
     const template = document.createElement('template');
-    template.innerHTML = wasm.generate_svg(0, layout);
+    template.innerHTML = wasm.generate_svg(0, layout, style.shape, style.size);
     const svg = template.content.firstElementChild;
     const viewBoxWidth = svg.viewBox.baseVal.width;
     const viewBoxHeight = svg.viewBox.baseVal.height;
-    if (n >= 10000) nextLayer = new PointLayer(total, spiral.radius, svg.viewBox.baseVal.width, container, currentPalette());
+    if (n >= 10000) {
+      nextLayer = new PointLayer(total, spiral.radius, viewBoxWidth, container, { ...style, palette: currentPalette() });
+    }
     const viewport = document.createElementNS(svg.namespaceURI, 'g');
     svg.appendChild(viewport);
 
@@ -104,6 +112,7 @@ async function generateNumberSpiral() {
     } else {
       container.replaceChildren(svg);
     }
+    shown = { n, layout, svg, viewport, ...style };
     applyColors();
     panZoom = svgPanZoom(svg, {
       viewportSelector: viewport,
@@ -122,6 +131,8 @@ async function generateNumberSpiral() {
       fittedZoom * MAX_DOT_DIAMETER / (2 * spiral.radius * fitScale),
     ));
     updateToggles();
+    // The shape controls stay usable while a spiral is built.
+    applyShape();
     status.hidden = true;
   } catch (error) {
     progress.hidden = true;
@@ -180,7 +191,7 @@ function showNumber(data) {
   inspector.hidden = false;
 }
 
-// SVG circles call this from their onclick attribute.
+// SVG shapes call this from their onclick attribute.
 window.handleCircleClick = event => showNumber(JSON.parse(event.target.getAttribute('number-data')));
 
 document.getElementById('inspector-close').addEventListener('click', () => { inspector.hidden = true; });
@@ -342,7 +353,7 @@ function applyColors() {
     swatch.style.background = colors.length > 1 ? `linear-gradient(to right, ${colors})` : colors[0];
   }
   refreshColorCards(palette);
-  if (pointLayer) pointLayer.setColors(palette);
+  if (pointLayer) pointLayer.setStyle({ palette });
 }
 
 themeToggle.checked = isDark();
@@ -380,7 +391,72 @@ showHint(layoutSelect, layoutHint);
 layoutSelect.addEventListener('change', () => {
   store('layout', layoutSelect.value);
   showHint(layoutSelect, layoutHint);
+  showAutoShape();
   generateNumberSpiral();
+});
+
+/**
+ * Shape and size
+ */
+let shapeFrame = 0;
+
+// Auto picks the shape of the layout's cells.
+function dotStyle(layout) {
+  const shape = shapeSelect.value === 'Auto' ? wasm.auto_shape(layout) : wasm.Shape[shapeSelect.value];
+  return { shape, size: sizeInput.valueAsNumber / 100, fills: wasm.fills_cells(layout, shape) };
+}
+
+function applyShape() {
+  if (!shown) return;
+  const style = dotStyle(shown.layout);
+  if (pointLayer) {
+    pointLayer.setStyle(style);
+  } else if (style.shape !== shown.shape || style.size !== shown.size) {
+    // Replace the shapes inside the zoomed viewport, which keeps the view.
+    const spiral = new wasm.Spiral(shown.n, shown.layout, style.shape, style.size);
+    try {
+      shown.viewport.innerHTML = spiral.next_batch(spiral.remaining);
+    } finally {
+      spiral.free();
+    }
+    Object.assign(shown, style);
+    applySvgVisibility();
+  }
+  shown.svg.classList.toggle('tiles', style.fills && style.size === 1);
+}
+
+function showAutoShape() {
+  const auto = wasm.Shape[wasm.auto_shape(wasm.Layout[layoutSelect.value])];
+  const name = shapeSelect.querySelector(`option[value="${auto}"]`).textContent.toLowerCase();
+  shapeSelect.options[0].textContent = `Auto (${name})`;
+}
+
+function showSize() {
+  sizeValue.textContent = `${sizeInput.value}%`;
+}
+
+try {
+  shapeSelect.value = localStorage.getItem('shape') || 'Auto';
+  const size = Number(localStorage.getItem('size'));
+  if (size >= Number(sizeInput.min) && size <= Number(sizeInput.max)) sizeInput.value = size;
+} catch (error) {
+  // Keep the default shape and size.
+}
+if (shapeSelect.selectedIndex < 0) shapeSelect.value = 'Auto';
+showAutoShape();
+showSize();
+shapeSelect.addEventListener('change', () => {
+  store('shape', shapeSelect.value);
+  applyShape();
+});
+sizeInput.addEventListener('input', () => {
+  showSize();
+  store('size', sizeInput.value);
+  // A dragged slider fires many input events; redraw once per frame.
+  shapeFrame ||= requestAnimationFrame(() => {
+    shapeFrame = 0;
+    applyShape();
+  });
 });
 
 applyColors();
@@ -390,21 +466,21 @@ generateNumberSpiral();
  * Visualisation
  */
 function applySvgVisibility() {
-  const circles = container.querySelectorAll('circle.spiral-number');
-  for (const circle of circles) {
+  const shapes = container.querySelectorAll('.spiral-number');
+  for (const shape of shapes) {
     let visible;
-    if (circle.classList.contains('composite')) {
+    if (shape.classList.contains('composite')) {
       visible = document.getElementById('toggle-composite').checked;
-    } else if (circle.classList.contains('other-prime')) {
+    } else if (shape.classList.contains('other-prime')) {
       visible = document.getElementById('toggle-other-prime').checked;
     } else {
       visible = toggleConfig.some(({ id, className }) =>
         className !== 'composite'
         && className !== 'other-prime'
         && document.getElementById(id).checked
-        && circle.classList.contains(className));
+        && shape.classList.contains(className));
     }
-    circle.style.display = visible ? 'inline' : 'none';
+    shape.style.display = visible ? 'inline' : 'none';
   }
 }
 

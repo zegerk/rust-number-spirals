@@ -300,6 +300,32 @@
         line-height: 1.45;
       }
 
+      .shape-row {
+        display: grid;
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+        gap: 12px;
+        margin-top: 14px;
+      }
+
+      .shape-row .field-label {
+        display: flex;
+        justify-content: space-between;
+      }
+
+      .shape-row output {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .range {
+        display: block;
+        width: 100%;
+        height: 34px;
+        margin: 0;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+
       .status label {
         display: block;
         margin-bottom: 6px;
@@ -647,6 +673,11 @@
         height: 100%;
       }
 
+      /* Antialiased shapes that share an edge leave a faint seam between them. */
+      #prime-numbers-svg.tiles .spiral-number {
+        shape-rendering: crispEdges;
+      }
+
       #svg-container > canvas.point-mipmap {
         position: absolute;
         top: 0;
@@ -839,6 +870,24 @@
             </select>
           </div>
           <p class="hint" id="layout-hint"></p>
+          <div class="shape-row">
+            <div>
+              <label class="field-label" for="shape">Shape</label>
+              <div class="select">
+                <select class="control" id="shape" aria-describedby="shape-hint">
+                  <option value="Auto">Auto</option>
+                  <option value="Dot">Dots</option>
+                  <option value="Square">Squares</option>
+                  <option value="Hexagon">Hexagons</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="size">Size <output id="size-value" for="size">100%</output></label>
+              <input class="range" type="range" id="size" min="40" max="100" step="5" value="100" aria-describedby="shape-hint">
+            </div>
+          </div>
+          <p class="hint" id="shape-hint">Auto matches the layout's cells. At 100%, matching shapes touch; less leaves a gap.</p>
         </form>
         <div id="generation-status" class="status" hidden>
           <label id="generation-label" for="generation-progress">Preparing spiral...</label>
@@ -940,7 +989,7 @@
       </section>
 
       <footer class="sidebar-footer">
-        <p>Scroll to zoom, drag to pan, click a dot for details.</p>
+        <p>Scroll to zoom, drag to pan, click a number for details.</p>
         <p>
           Learn more:
           <a target="_blank" rel="noopener" href="https://en.wikipedia.org/wiki/Ulam_spiral">Ulam spiral</a>

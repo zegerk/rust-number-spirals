@@ -35,8 +35,8 @@ builds with `--locked`).
 
 ## Compile
 
-The Rust renderer sieves factor counts once and writes circles directly to the
-SVG string. Composites are emitted before primes so primes stay visible where
+The Rust renderer sieves factor counts once and writes circles, squares or
+hexagons directly to the SVG string. Composites are emitted before primes so primes stay visible where
 dots overlap. Run `cargo test` to check the factor counts, SVG output, and
 canvas rasterizer.
 
@@ -47,7 +47,9 @@ instead of moving one SVG element per dot. Prefiltered mip levels reduce
 aliasing while zoomed out; after zooming in, it redraws visible dots at screen
 resolution. Rust rasterizes these dots itself (`src/raster.rs`): exact-area
 coverage tables per subpixel offset, a tiled premultiplied pixel buffer, and
-box-filtered mip levels. Doing this in Rust instead of with canvas drawing
+box-filtered mip levels. Squares and hexagons also get exact-area coverage;
+when they fill the layout's cells, touching edges add up to full coverage, so
+the tiles leave no seams. Doing this in Rust instead of with canvas drawing
 calls avoids GPU backends that overcover sub-pixel circles. Dot records and
 finished pixels stay in WebAssembly memory; JavaScript reads them through
 views, without copies, for painting, filters, and click details. Long work runs
@@ -55,7 +57,7 @@ in short tasks, so the page stays responsive.
 
 The sidebar holds every control. Type a limit and press Enter or Generate, or
 pick a 10k, 100k or 1M preset. The buttons at the bottom right zoom in, zoom
-out and fit the spiral. Clicking a dot opens a details card with its divisor
+out and fit the spiral. Clicking a number opens a details card with its divisor
 count and prime types.
 Hover or activate the info button beside any prime type in Layers to see a
 definition, an example, and a Wikipedia link without changing the filter.
@@ -86,6 +88,13 @@ the menu says what to look for. `src/layout.rs` holds the position formulas:
   6 or 30 close to √n, so the grid stays roughly square and each column holds
   one remainder. Primes above 3 (or 5) fill only the columns coprime to 6 (or
   30).
+
+The Shape menu draws each number as a dot, square or hexagon, on any layout.
+**Auto** (default) matches the layout's cells: squares for Ulam, Klauber and
+both grids, hexagons for the hexagonal spiral, and dots elsewhere. The Size
+slider scales every shape from 40% to 100% of the layout's full size; at 100%,
+shapes that match the cells touch, and smaller sizes leave a gap. Both choices
+are remembered in local storage.
 
 The page opens in dark mode by default; the sun/moon switch in the sidebar
 header stores the choice in local storage. The Color scheme menu picks the dot

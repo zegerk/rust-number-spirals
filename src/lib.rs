@@ -6,7 +6,7 @@ mod raster;
 use colors::PRIME_STYLES;
 pub use colors::{palette, Scheme};
 use layout::Geometry;
-pub use layout::Layout;
+pub use layout::{auto_shape, fills_cells, Layout, Shape};
 pub use raster::{Points, Raster};
 
 // The WebAssembly memory, for views of Points and Raster::image without a copy.
@@ -97,10 +97,10 @@ fn prime_flags(i: usize, counts: &[u8]) -> usize {
     flags
 }
 
-// Everything after the number in a circle is shared by dots with the same properties. The fill is
-// the classic light color for standalone SVG; the page recolors circles through their
-// color-<key> class.
-fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
+// Everything after the number in a dot's element is shared by dots with the same properties and
+// shape. The fill is the classic light color for standalone SVG; the page recolors dots through
+// their color-<key> class. `size` holds the shape's size attributes.
+fn dot_suffix(divisors: u8, flags: usize, size: &str) -> String {
     let prime = divisors == 1;
     let mersenne = flags & MERSENNE != 0;
     let twin = flags & TWIN != 0;
@@ -136,7 +136,7 @@ fn circle_suffix(divisors: u8, flags: usize, radius: f64) -> String {
         r#","divisors":{divisors},"is_prime":{prime},"is_mersenne":{mersenne},"is_twin":{twin},"is_germain":{germain},"is_safe":{safe},"is_cousin":{cousin},"is_balanced":{balanced},"is_six_apart":{six_apart},"is_emirp":{emirp}}}"#
     );
     format!(
-        r##"{data}' class="{classes}" fill="#{color:08x}" onclick="handleCircleClick(evt)" r="{radius}"/>
+        r##"{data}' class="{classes}" fill="#{color:08x}" onclick="handleCircleClick(evt)"{size}/>
 </g>"##
     )
 }
@@ -156,7 +156,12 @@ struct Dot {
 pub struct Spiral {
     counts: Vec<u8>,
     geometry: Geometry,
-    radius: f64,
+    shape: Shape,
+    // The drawn radius: the layout's radius times the size.
+    half: f64,
+    // Size attributes of every element, and for hexagons the path after its top corner.
+    size_attributes: String,
+    hexagon_path: String,
     prime_suffixes: [Option<String>; PRIME_STYLES],
     composite_suffixes: Vec<String>,
     n: usize,
@@ -167,8 +172,9 @@ pub struct Spiral {
 
 #[wasm_bindgen]
 impl Spiral {
+    // `size` scales the layout's radius; at 1 the shapes of cell layouts touch.
     #[wasm_bindgen(constructor)]
-    pub fn new(n: u32, layout: Layout) -> Self {
+    pub fn new(n: u32, layout: Layout, shape: Shape, size: f64) -> Self {
         let n = n as usize;
         // Germain and next-prime classifications read up to 2*n + 1, inclusive.
         let len = n
@@ -176,15 +182,29 @@ impl Spiral {
             .and_then(|v| v.checked_add(2))
             .expect("sieve size overflow");
         let geometry = Geometry::new(layout, n);
-        let radius = geometry.radius;
+        let half = geometry.radius * size;
+        // A pointy-top hexagon's half height is its circumradius, 2 / √3 times the apothem.
+        let corner = half * 2.0 / 3f64.sqrt();
+        let size_attributes = match shape {
+            Shape::Dot => format!(r#" r="{half}""#),
+            Shape::Square => format!(r#" width="{}" height="{}""#, 2.0 * half, 2.0 * half),
+            Shape::Hexagon => String::new(),
+        };
+        let edge = corner / 2.0;
         Self {
             counts: factor_counts(len - 1),
             geometry,
-            radius,
-            prime_suffixes: std::array::from_fn(|_| None),
+            shape,
+            half,
+            hexagon_path: format!(
+                "l{half} {edge}v{corner}l{} {edge}l{} {}v{}z",
+                -half, -half, -edge, -corner
+            ),
             composite_suffixes: (2..=n.max(1).ilog2() as u8)
-                .map(|divisors| circle_suffix(divisors, 0, radius))
+                .map(|divisors| dot_suffix(divisors, 0, &size_attributes))
                 .collect(),
+            size_attributes,
+            prime_suffixes: std::array::from_fn(|_| None),
             n,
             next: 2,
             primes: false,
@@ -197,9 +217,10 @@ impl Spiral {
         self.remaining
     }
 
+    // The layout's radius, before `size`.
     #[wasm_bindgen(getter)]
     pub fn radius(&self) -> f64 {
-        self.radius
+        self.geometry.radius
     }
 
     // Append canvas records: f32 x/y, u32 number, [prime flags, divisors, 0, 0].
@@ -259,18 +280,36 @@ impl Spiral {
     fn append_dots(&mut self, svg: &mut String, count: usize) {
         let mut coord = zmij::Buffer::new();
         let mut number = itoa::Buffer::new();
+        let corner = self.half * 2.0 / 3f64.sqrt();
         for _ in 0..count {
             let dot = self.next_dot();
             let suffix = if dot.divisors == 1 {
                 self.prime_suffixes[dot.flags]
-                    .get_or_insert_with(|| circle_suffix(1, dot.flags, self.radius))
+                    .get_or_insert_with(|| dot_suffix(1, dot.flags, &self.size_attributes))
             } else {
                 &self.composite_suffixes[(dot.divisors - 2) as usize]
             };
-            svg.push_str("\n<g>\n<circle cx=\"");
-            svg.push_str(coord.format_finite(dot.x));
-            svg.push_str("\" cy=\"");
-            svg.push_str(coord.format_finite(dot.y));
+            match self.shape {
+                Shape::Dot => {
+                    svg.push_str("\n<g>\n<circle cx=\"");
+                    svg.push_str(coord.format_finite(dot.x));
+                    svg.push_str("\" cy=\"");
+                    svg.push_str(coord.format_finite(dot.y));
+                }
+                Shape::Square => {
+                    svg.push_str("\n<g>\n<rect x=\"");
+                    svg.push_str(coord.format_finite(dot.x - self.half));
+                    svg.push_str("\" y=\"");
+                    svg.push_str(coord.format_finite(dot.y - self.half));
+                }
+                Shape::Hexagon => {
+                    svg.push_str("\n<g>\n<path d=\"M");
+                    svg.push_str(coord.format_finite(dot.x));
+                    svg.push(' ');
+                    svg.push_str(coord.format_finite(dot.y - corner));
+                    svg.push_str(&self.hexagon_path);
+                }
+            }
             svg.push_str("\" number-data='{\"number\":");
             svg.push_str(number.format(dot.number));
             svg.push_str(suffix);
@@ -279,12 +318,12 @@ impl Spiral {
 }
 
 #[wasm_bindgen]
-pub fn generate_svg(n: u32, layout: Layout) -> String {
+pub fn generate_svg(n: u32, layout: Layout, shape: Shape, size: f64) -> String {
     if n < 2 {
         return format!("{ROOT}/>");
     }
     let mut svg = String::with_capacity((n as usize).checked_mul(320).expect("SVG size overflow"));
-    let mut spiral = Spiral::new(n, layout);
+    let mut spiral = Spiral::new(n, layout, shape, size);
     svg.push_str(ROOT);
     svg.push('>');
     spiral.append_dots(&mut svg, spiral.remaining);
@@ -300,9 +339,9 @@ mod tests {
 
     #[test]
     fn canvas_points_match_svg_geometry_color_and_metadata_in_draw_order() {
-        let svg = generate_svg(32, Layout::Sacks);
+        let svg = generate_svg(32, Layout::Sacks, Shape::Dot, 1.0);
         let doc = Document::parse(&svg).unwrap();
-        let mut spiral = Spiral::new(32, Layout::Sacks);
+        let mut spiral = Spiral::new(32, Layout::Sacks, Shape::Dot, 1.0);
         let mut points = Points::new(0);
         spiral.next_points(&mut points, 12);
         spiral.next_points(&mut points, 32);
@@ -352,7 +391,7 @@ mod tests {
 
     #[test]
     fn batches_resume_across_layers_and_stop_at_the_last_dot() {
-        let mut spiral = Spiral::new(8, Layout::Sacks);
+        let mut spiral = Spiral::new(8, Layout::Sacks, Shape::Dot, 1.0);
         let mut svg = format!("{ROOT}>");
         for expected in [5, 3, 1, 0] {
             let before = spiral.remaining();
@@ -363,8 +402,57 @@ mod tests {
         }
         assert!(spiral.next_batch(2).is_empty());
         svg.push_str("\n</svg>");
-        assert_eq!(svg, generate_svg(8, Layout::Sacks));
-        assert!(Spiral::new(1, Layout::Sacks).next_batch(2).is_empty());
+        assert_eq!(svg, generate_svg(8, Layout::Sacks, Shape::Dot, 1.0));
+        assert!(Spiral::new(1, Layout::Sacks, Shape::Dot, 1.0)
+            .next_batch(2)
+            .is_empty());
+    }
+
+    #[test]
+    fn squares_and_hexagons_are_centered_on_the_canvas_points_at_their_size() {
+        for (layout, shape, size) in [
+            (Layout::Ulam, Shape::Square, 1.0),
+            (Layout::Hexagon, Shape::Hexagon, 0.6),
+        ] {
+            let doc_text = generate_svg(40, layout, shape, size);
+            let doc = Document::parse(&doc_text).unwrap();
+            let mut spiral = Spiral::new(40, layout, shape, size);
+            let half = spiral.radius() * size;
+            let mut points = Points::new(0);
+            spiral.next_points(&mut points, 40);
+            let elements: Vec<_> = doc
+                .descendants()
+                .filter(|node| node.has_attribute("number-data"))
+                .collect();
+            assert_eq!(elements.len(), 39);
+            for (element, dot) in elements
+                .iter()
+                .zip(points.words.as_chunks::<{ raster::WORDS }>().0)
+            {
+                let data: Value =
+                    serde_json::from_str(element.attribute("number-data").unwrap()).unwrap();
+                assert_eq!(data["number"], dot[2]);
+                let value = |attr| element.attribute(attr).unwrap().parse::<f64>().unwrap();
+                let center = if shape == Shape::Square {
+                    assert_eq!(element.tag_name().name(), "rect");
+                    assert!((value("width") - 2.0 * half).abs() < 1e-9);
+                    assert!((value("height") - 2.0 * half).abs() < 1e-9);
+                    [value("x") + half, value("y") + half]
+                } else {
+                    // The path starts at the top corner, then runs to the upper right one.
+                    assert_eq!(element.tag_name().name(), "path");
+                    let d = element.attribute("d").unwrap();
+                    let (top, rest) = d[1..].split_once('l').unwrap();
+                    assert!(rest.starts_with(&format!("{half} ")), "{d}");
+                    let [x, y] = [0, 1].map(|i| top.split(' ').nth(i).unwrap().parse::<f64>());
+                    [x.unwrap(), y.unwrap() + half * 2.0 / 3f64.sqrt()]
+                };
+                for (got, bits) in center.into_iter().zip([dot[0], dot[1]]) {
+                    let expected = f64::from(f32::from_bits(bits));
+                    assert!((got - expected).abs() < 1e-3, "{shape:?} {}", dot[2]);
+                }
+            }
+        }
     }
 
     #[test]
@@ -377,7 +465,7 @@ mod tests {
 
     #[test]
     fn circles_preserve_stacking_and_click_metadata() {
-        let svg = generate_svg(5, Layout::Sacks);
+        let svg = generate_svg(5, Layout::Sacks, Shape::Dot, 1.0);
         let doc = Document::parse(&svg).unwrap();
         let circles: Vec<_> = doc
             .descendants()
@@ -418,7 +506,7 @@ mod tests {
 
     #[test]
     fn svg_distinguishes_untyped_primes_from_special_prime_types() {
-        let svg = generate_svg(1_000, Layout::Sacks);
+        let svg = generate_svg(1_000, Layout::Sacks, Shape::Dot, 1.0);
         let doc = Document::parse(&svg).unwrap();
         let circles: Vec<_> = doc
             .descendants()

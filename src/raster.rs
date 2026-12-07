@@ -1,4 +1,5 @@
 use crate::colors::{key, KEYS};
+use crate::layout::Shape;
 use std::f32::consts::PI;
 use wasm_bindgen::prelude::*;
 
@@ -62,6 +63,8 @@ pub struct Raster {
     image: Vec<u32>,
     kernels: Option<Kernels>,
     paints: Option<Paints>,
+    // Coverage differences of one hexagon, see `hexagon`.
+    cells: Vec<f32>,
 }
 
 #[wasm_bindgen]
@@ -78,6 +81,7 @@ impl Raster {
             image: Vec::new(),
             kernels: None,
             paints: None,
+            cells: Vec::new(),
         }
     }
 
@@ -91,7 +95,9 @@ impl Raster {
         self.height
     }
 
-    // Draw dots start..end. Pixel position = scale * spiral position + offset. `hidden` has one
+    // Draw dots start..end. Pixel position = scale * spiral position + offset. `radius` is in
+    // pixels, see Shape. `fills` says the shapes fill the layout's cells, as fills_cells()
+    // returns: their coverage then adds up, so shared edges leave no seam. `hidden` has one
     // bit per prime property, plus bits for other primes and composites. `palette` is the RGBA
     // of every color key, as returned by palette().
     #[allow(clippy::too_many_arguments)]
@@ -104,12 +110,15 @@ impl Raster {
         offset_x: f32,
         offset_y: f32,
         radius: f32,
+        shape: Shape,
+        fills: bool,
         hidden: u32,
         palette: &[u32],
     ) {
         let end = end.min(points.length());
         let words = &points.words[start.min(end) * WORDS..end * WORDS];
         let kernels = match self.kernels.take() {
+            kept if shape != Shape::Dot => kept,
             Some(kernels) if kernels.radius == radius => Some(kernels),
             _ => Kernels::new(radius),
         };
@@ -117,7 +126,13 @@ impl Raster {
             Some(paints) if paints.colors == palette => paints,
             _ => Paints::new(palette),
         };
-        let reach = radius.max(0.5) + 0.5;
+        let hexagon = Hexagon::new(radius);
+        // How far a shape reaches from its center, plus its antialiased edge.
+        let reach = match shape {
+            Shape::Dot => radius.max(0.5) + 0.5,
+            Shape::Square => radius + 1.0,
+            Shape::Hexagon => hexagon.corner + 1.0,
+        };
         let (right, bottom) = (self.width as f32 + reach, self.height as f32 + reach);
         for dot in words.as_chunks::<WORDS>().0 {
             let x = f32::from_bits(dot[0]) * scale + offset_x;
@@ -137,9 +152,11 @@ impl Raster {
                 continue;
             }
             let paint = &paints.paints[key(flags, divisors)];
-            match &kernels {
-                Some(kernels) => self.stamp(kernels, x, y, paint),
-                None => self.disc(x, y, reach, paint),
+            match (shape, &kernels) {
+                (Shape::Dot, Some(kernels)) => self.stamp(kernels, x, y, paint),
+                (Shape::Dot, None) => self.disc(x, y, reach, paint),
+                (Shape::Square, _) => self.square(x, y, radius, paint, fills),
+                (Shape::Hexagon, _) => self.hexagon(&hexagon, x, y, paint, fills),
             }
         }
         self.kernels = kernels;
@@ -276,6 +293,238 @@ impl Raster {
             }
         }
     }
+
+    // Exact coverage: the product of the overlaps with the square's columns and rows.
+    fn square(&mut self, cx: f32, cy: f32, half: f32, paint: &Paint, fills: bool) {
+        let (x0, x1, y0, y1) = (cx - half, cx + half, cy - half, cy + half);
+        let (left, right) = self.columns(x0, x1);
+        let (top, bottom) = self.rows(y0, y1);
+        for y in top..bottom {
+            let fy = overlap(y as f32, y0, y1);
+            for x in left..right {
+                let coverage = overlap(x as f32, x0, x1) * fy;
+                self.cover(x, y, coverage, paint, fills);
+            }
+        }
+    }
+
+    // Exact area coverage. Each edge adds the area to its right, signed by which side of the
+    // hexagon it bounds, in the rows it crosses. These are stored as differences along each row,
+    // so a running sum gives every pixel's coverage. Neighbors in the hexagon tiling share their
+    // edges, so their coverage of a shared pixel adds up to one.
+    fn hexagon(&mut self, hexagon: &Hexagon, cx: f32, cy: f32, paint: &Paint, fills: bool) {
+        let (a, c) = (hexagon.apothem, hexagon.corner);
+        let (left, top) = ((cx - a).floor(), (cy - c).floor());
+        let columns = ((cx + a).ceil() - left) as usize;
+        let rows = ((cy + c).ceil() - top) as usize;
+        // The cell past the right side ends the coverage, and slanted edges write a fixed number
+        // of cells in each row, which may reach further. Edges also write a fixed number of rows:
+        // rows past the hexagon get no area, so writes past the last row are dropped.
+        let stride = columns + SPAN;
+        let (x, y) = (cx - left, cy - top);
+        let mut cells = std::mem::take(&mut self.cells);
+        cells.clear();
+        cells.resize(stride * rows, 0.0);
+        hexagon.add_sides(&mut cells, stride, x, y);
+        hexagon.add_corner(&mut cells, stride, x, y - c, 0.0, SQRT_3);
+        hexagon.add_corner(&mut cells, stride, x, y + c / 2.0, a, -SQRT_3);
+        let (left, top) = (left as isize, top as isize);
+        // The columns inside the raster.
+        let last = (self.width as isize - left).clamp(0, columns as isize) as usize;
+        let first = (-left).clamp(0, last as isize) as usize;
+        for (row, differences) in cells.chunks_exact(stride).enumerate() {
+            let py = top + row as isize;
+            if py < 0 || py >= self.height as isize {
+                continue;
+            }
+            let mut coverage: f32 = differences[..first].iter().sum();
+            for (column, difference) in differences[first..last].iter().enumerate() {
+                coverage += difference;
+                let px = (left + (first + column) as isize) as usize;
+                self.cover(px, py as usize, coverage, paint, fills);
+            }
+        }
+        self.cells = cells;
+    }
+
+    // The pixel columns and rows that overlap [start, end), clipped to the raster.
+    fn columns(&self, start: f32, end: f32) -> (usize, usize) {
+        let clip = |v: f32| v.clamp(0.0, self.width as f32) as usize;
+        (clip(start.floor()), clip(end.ceil()))
+    }
+
+    fn rows(&self, start: f32, end: f32) -> (usize, usize) {
+        let clip = |v: f32| v.clamp(0.0, self.height as f32) as usize;
+        (clip(start.floor()), clip(end.ceil()))
+    }
+
+    #[inline]
+    fn cover(&mut self, x: usize, y: usize, coverage: f32, paint: &Paint, fills: bool) {
+        let weight = (coverage * (1 << WEIGHT_BITS) as f32 + 0.5) as u16;
+        if weight != 0 {
+            let i = self.index(x, y);
+            if fills {
+                paint.add(&mut self.pixels[i], weight);
+            } else {
+                paint.blend(&mut self.pixels[i], weight);
+            }
+        }
+    }
+}
+
+// How much of pixel [p, p + 1) lies in [start, end).
+#[inline]
+fn overlap(p: f32, start: f32, end: f32) -> f32 {
+    min(max(min(end, p + 1.0) - max(start, p), 0.0), 1.0)
+}
+
+// Add the area right of a slanted edge that crosses [left, right] in a row of `height`, times
+// `sign`, to the differences from the edge's first pixel on: three cells if the edge is narrower
+// than a pixel, else four. The row starts at cells[row].
+#[inline(always)]
+fn add_slant(
+    cells: &mut [f32],
+    row: usize,
+    left: f32,
+    right: f32,
+    height: f32,
+    sign: f32,
+    wide: bool,
+) {
+    // Truncation is the floor, as left >= 0 but for rounding.
+    let start = left as i32;
+    let index = row + start as usize;
+    let start = start as f32;
+    // The area right of the edge and left of a vertical line at x > left. Where the line
+    // crosses the edge, it bounds a triangle of base `inside` and height inside / √3. Past the
+    // edge, the area is height * (x - middle).
+    let area = |x: f32| {
+        let inside = min(x, right) - left;
+        inside * inside * (0.5 / SQRT_3) + height * max(x - right, 0.0)
+    };
+    let middle = (left + right) / 2.0;
+    // Pixel i is covered area(i + 1) - area(i), so the differences are second differences.
+    // Both area(start) and area(start - 1) are zero, and the edge ends before start + 2, or
+    // start + 3 if wide.
+    if wide {
+        if let Some([d0, d1, d2, d3]) = cells.get_mut(index..index + 4) {
+            let (a1, a2) = (area(start + 1.0), area(start + 2.0));
+            let a3 = height * (start + 3.0 - middle);
+            *d0 += sign * a1;
+            *d1 += sign * (a2 - 2.0 * a1);
+            *d2 += sign * (a3 - 2.0 * a2 + a1);
+            *d3 += sign * (height - a3 + a2);
+        }
+    } else if let Some([d0, d1, d2]) = cells.get_mut(index..index + 3) {
+        let a1 = area(start + 1.0);
+        let a2 = height * (start + 2.0 - middle);
+        *d0 += sign * a1;
+        *d1 += sign * (a2 - 2.0 * a1);
+        *d2 += sign * (height - a2 + a1);
+    }
+}
+
+// How much of the pixel row [row, row + 1) lies in [top, bottom].
+#[inline]
+fn height(row: f32, top: f32, bottom: f32) -> f32 {
+    max(min(row + 1.0, bottom) - max(row, top), 0.0)
+}
+
+// f32::min and max also handle NaN, which takes several more instructions in WebAssembly.
+#[inline]
+fn min(a: f32, b: f32) -> f32 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+#[inline]
+fn max(a: f32, b: f32) -> f32 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+const SQRT_3: f32 = 1.732_050_8;
+// The most cells a slanted edge changes in one row: it spans √3 pixels in a full row.
+const SPAN: usize = 4;
+
+// A pointy-top hexagon, the cell shape of the hexagon layout. Its six edges form three mirrored
+// pairs that cross the same rows: the vertical sides and the slanted edges at the top and bottom
+// corners. Coordinates are relative to the top-left of the cells passed in, one row per `stride`.
+struct Hexagon {
+    // Half the width, between the vertical sides.
+    apothem: f32,
+    // Half the height, from the center to the top and bottom corners.
+    corner: f32,
+    // The most pixel rows a side and a slanted edge cross.
+    side_rows: usize,
+    corner_rows: usize,
+    // Whether a slanted edge may cross more than two pixel columns in one row.
+    wide: bool,
+}
+
+impl Hexagon {
+    fn new(apothem: f32) -> Self {
+        let (a, c) = (apothem, apothem * 2.0 / SQRT_3);
+        Self {
+            apothem: a,
+            corner: c,
+            side_rows: c.ceil() as usize + 1,
+            corner_rows: (c / 2.0).ceil() as usize + 1,
+            // With a margin for rounding.
+            wide: SQRT_3 * (c / 2.0).min(1.0) > 0.99,
+        }
+    }
+
+    // The vertical sides of the hexagon centered at (x, y). Each covers the rest of its pixel
+    // column and all of the next.
+    fn add_sides(&self, cells: &mut [f32], stride: usize, x: f32, y: f32) {
+        let (a, c) = (self.apothem, self.corner);
+        let (top, bottom) = (y - c / 2.0, y + c / 2.0);
+        // Truncation is the floor, as all coordinates are >= 0 but for rounding.
+        let (left, right) = ((x - a) as i32, (x + a) as i32);
+        let rest_left = left as f32 + 1.0 - (x - a);
+        let rest_right = right as f32 + 1.0 - (x + a);
+        let (left, right) = (left as usize, right as usize);
+        let first = top as i32;
+        let (mut row, mut index) = (first as f32, first as usize * stride);
+        for _ in 0..self.side_rows {
+            let height = height(row, top, bottom);
+            if let Some([here, next]) = cells.get_mut(index + left..index + left + 2) {
+                *here += height * rest_left;
+                *next += height * (1.0 - rest_left);
+            }
+            if let Some([here, next]) = cells.get_mut(index + right..index + right + 2) {
+                *here -= height * rest_right;
+                *next -= height * (1.0 - rest_right);
+            }
+            row += 1.0;
+            index += stride;
+        }
+    }
+
+    // The slanted edges at a corner of the hexagon centered at x: the right one runs down from
+    // (x + dx, top) with `slope`, the change in x per unit down, and the left one mirrors it.
+    fn add_corner(&self, cells: &mut [f32], stride: usize, x: f32, top: f32, dx: f32, slope: f32) {
+        let bottom = top + self.corner / 2.0;
+        let first = top as i32;
+        let (mut row, mut index) = (first as f32, first as usize * stride);
+        for _ in 0..self.corner_rows {
+            let height = height(row, top, bottom);
+            let xa = dx + (max(row, top) - top) * slope;
+            let xb = xa + height * slope;
+            let (near, far) = (min(xa, xb), max(xa, xb));
+            add_slant(cells, index, x - far, x - near, height, 1.0, self.wide);
+            add_slant(cells, index, x + near, x + far, height, -1.0, self.wide);
+            row += 1.0;
+            index += stride;
+        }
+    }
 }
 
 // A kernel pixel at (dx, dy) from the kernel's top-left corner, with its coverage.
@@ -377,6 +626,22 @@ impl Paint {
             *pixel = pack(((sum + ((sum >> 8) & LANES)) >> 8) & LANES);
         }
     }
+
+    // Premultiplied addition, saturating every channel. Shapes that tile without overlap add
+    // their partial coverage of a shared edge pixel back to full coverage, where source-over
+    // would leave a seam at a quarter transparency.
+    #[inline]
+    fn add(&self, pixel: &mut u32, weight: u16) {
+        let a = (u32::from(weight) * self.alpha + (1 << (WEIGHT_BITS - 1))) >> WEIGHT_BITS;
+        if a > 0 {
+            let lanes = self.color * u64::from(a.min(255)) + 0x0080_0080_0080_0080;
+            let lanes = ((lanes + ((lanes >> 8) & LANES)) >> 8) & LANES;
+            // Every lane sum is at most 510; bit 8 of a lane marks an overflow.
+            let sum = lanes + spread(*pixel);
+            let overflow = ((sum >> 8) & 0x0001_0001_0001_0001) * 0xFF;
+            *pixel = pack((sum | overflow) & LANES);
+        }
+    }
 }
 
 // RGBA bytes to 16-bit lanes [R, B, G, A] and back.
@@ -447,6 +712,8 @@ mod tests {
                     0.0,
                     0.0,
                     radius,
+                    Shape::Dot,
+                    false,
                     0,
                     &palette(Scheme::Classic, false, &[]),
                 );
@@ -475,6 +742,8 @@ mod tests {
             0.0,
             0.0,
             3.0,
+            Shape::Dot,
+            false,
             HIDE_COMPOSITE,
             &palette(Scheme::Classic, true, &[]),
         );
@@ -506,6 +775,8 @@ mod tests {
             0.0,
             0.0,
             2.0,
+            Shape::Dot,
+            false,
             u32::from(pair) | HIDE_OTHER_PRIME,
             &palette(Scheme::Classic, false, &[]),
         );
@@ -541,7 +812,19 @@ mod tests {
                 for dark in [false, true] {
                     let colors = palette(scheme, dark, &[]);
                     let mut raster = Raster::new(8, 8);
-                    raster.draw(&points, 0, 1, 1.0, 0.0, 0.0, 3.0, 0, &colors);
+                    raster.draw(
+                        &points,
+                        0,
+                        1,
+                        1.0,
+                        0.0,
+                        0.0,
+                        3.0,
+                        Shape::Dot,
+                        false,
+                        0,
+                        &colors,
+                    );
                     let pixel = raster.pixels[raster.index(4, 4)].to_le_bytes();
                     let [r, g, b, a] = colors[key(style, divisors)].to_le_bytes();
                     let premultiplied =
@@ -553,6 +836,77 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn square_and_hexagon_coverage_matches_area() {
+        let colors = palette(Scheme::Classic, false, &[]);
+        for radius in [0.3f32, 0.7, 1.4, 4.4, 13.8, 40.0] {
+            for step in 0..16 {
+                let offset = step as f32 / 16.0;
+                for (shape, area) in [
+                    (Shape::Square, 4.0 * radius * radius),
+                    (Shape::Hexagon, 2.0 * SQRT_3 * radius * radius),
+                ] {
+                    let mut raster = Raster::new(128, 128);
+                    let points = Points {
+                        words: record(64.0 + offset, 64.0 + offset * 0.37, 0, 1).to_vec(),
+                    };
+                    raster.draw(
+                        &points, 0, 1, 1.0, 0.0, 0.0, radius, shape, false, 0, &colors,
+                    );
+                    let alpha: f32 = raster.pixels.iter().map(|p| (p >> 24) as f32).sum();
+                    let ratio = alpha / 255.0 / area;
+                    assert!(
+                        (ratio - 1.0).abs() < 0.02,
+                        "{shape:?} radius {radius} offset {offset}: {ratio}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tiled_squares_and_hexagons_leave_no_seams() {
+        let colors = palette(Scheme::Classic, false, &[]);
+        // Also small hexagons, whose slanted edges are narrower than a pixel in a row.
+        for spacing in [5.3f32, 1.3] {
+            let count = (100.0 / spacing) as i32 + 3;
+            let mut squares = Vec::new();
+            let mut hexagons = Vec::new();
+            for row in -2..count * 2 {
+                for column in -2..count {
+                    let (q, r) = (column as f32, row as f32);
+                    squares.extend(record(q * spacing + 0.4, r * spacing + 0.7, 0, 1));
+                    // Odd rows of the hexagon tiling are shifted by half a cell.
+                    let x = (q + (row & 1) as f32 / 2.0) * spacing;
+                    let y = r * SQRT_3 / 2.0 * spacing;
+                    hexagons.extend(record(x + 0.4, y + 0.7, 0, 1));
+                }
+            }
+            for (shape, words) in [(Shape::Square, squares), (Shape::Hexagon, hexagons)] {
+                let points = Points { words };
+                let count = points.length();
+                let mut raster = Raster::new(100, 100);
+                let radius = spacing / 2.0;
+                raster.draw(
+                    &points, 0, count, 1.0, 0.0, 0.0, radius, shape, true, 0, &colors,
+                );
+                let image = rgba(&mut raster);
+                let lowest = image.chunks(4).map(|pixel| pixel[3]).min().unwrap();
+                assert!(lowest >= 254, "{shape:?} spacing {spacing}: alpha {lowest}");
+                // Source-over leaves the shared edges partly transparent.
+                let mut raster = Raster::new(100, 100);
+                raster.draw(
+                    &points, 0, count, 1.0, 0.0, 0.0, radius, shape, false, 0, &colors,
+                );
+                let image = rgba(&mut raster);
+                assert!(
+                    image.chunks(4).any(|pixel| pixel[3] < 230),
+                    "{shape:?} spacing {spacing}"
+                );
             }
         }
     }

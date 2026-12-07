@@ -1,4 +1,4 @@
-import { Points, Raster, wasm_memory } from 'wasm-rust-number-spirals';
+import { Points, Raster, Shape, wasm_memory } from 'wasm-rust-number-spirals';
 import { nextTask } from './tasks.js';
 
 // Four 32-bit words per dot, as appended by Spiral.next_points.
@@ -64,13 +64,15 @@ function paintInSlices(raster, count, paint, done) {
 }
 
 export class PointLayer {
-  constructor(count, radius, extent, container, palette) {
+  // `style` holds the `palette`, the RGBA of every color key as returned by wasm.palette(); the
+  // `shape` and its `size`, a fraction of `radius`; and `fills`, as returned by wasm.fills_cells().
+  constructor(count, radius, extent, container, style) {
     this.points = new Points(count);
     this.radius = radius;
     this.extent = extent;
     this.container = container;
     this.hidden = 0;
-    this.palette = palette;
+    this.style = style;
     this.side = Math.max(1, Math.min(3072, Math.ceil(2 * devicePixelRatio *
       Math.min(container.clientWidth, container.clientHeight))));
     this.raster = new Raster(this.side, this.side);
@@ -92,8 +94,9 @@ export class PointLayer {
   }
 
   // Pixel position = scale * spiral position + offset.
-  paint(raster, scale, offsetX, offsetY, start, end, palette = this.palette) {
-    raster.draw(this.points, start, end, scale, offsetX, offsetY, this.radius * scale, this.hidden, palette);
+  paint(raster, scale, offsetX, offsetY, start, end, style = this.style) {
+    raster.draw(this.points, start, end, scale, offsetX, offsetY, this.radius * style.size * scale,
+      style.shape, style.fills, this.hidden, style.palette);
   }
 
   attach(svg, viewport, onPick) {
@@ -182,32 +185,36 @@ export class PointLayer {
     if (previous !== this.hidden) this.redraw();
   }
 
-  // `palette` is the RGBA of every color key, as returned by wasm.palette().
-  setColors(palette) {
-    if (palette.length === this.palette.length && palette.every((rgba, i) => rgba === this.palette[i])) return;
-    this.palette = palette;
-    // A dragged color picker changes colors faster than a large spiral repaints. Finish the
-    // repaint in progress, then paint the latest colors, so the spiral keeps up while dragging.
-    if (this.cancelFilter && this.recoloring) this.recolor = true;
+  // Change some of the style properties given to the constructor.
+  setStyle(changes) {
+    const style = { ...this.style, ...changes };
+    const { palette } = this.style;
+    const samePalette = style.palette.length === palette.length && style.palette.every((rgba, i) => rgba === palette[i]);
+    if (samePalette && ['shape', 'size', 'fills'].every(key => style[key] === this.style[key])) return;
+    this.style = style;
+    // A dragged color picker or size slider changes the style faster than a large spiral
+    // repaints. Finish the repaint in progress, then paint the latest style, so the spiral keeps
+    // up while dragging.
+    if (this.cancelFilter && this.restyling) this.stale = true;
     else this.redraw(true);
   }
 
   // Keep showing the current canvases until the replacement is fully painted.
-  redraw(recoloring = false) {
+  redraw(restyling = false) {
     if (!this.points || !this.points.length) return;
     if (this.cancelFilter) this.cancelFilter();
-    this.recoloring = recoloring;
-    this.recolor = false;
+    this.restyling = restyling;
+    this.stale = false;
     const raster = new Raster(this.side, this.side);
     const scale = this.side / this.extent;
-    const { palette } = this;
+    const { style } = this;
     this.cancelFilter = paintInSlices(raster, this.points.length,
-      (start, end) => this.paint(raster, scale, 0, 0, start, end, palette), () => {
+      (start, end) => this.paint(raster, scale, 0, 0, start, end, style), () => {
       this.cancelFilter = null;
       this.levels = mipmaps(raster);
       this.syncCanvases();
       this.move(this.matrix);
-      if (this.recolor) this.redraw(true);
+      if (this.stale) this.redraw(true);
     });
     this.move(this.matrix);
   }
@@ -217,10 +224,16 @@ export class PointLayer {
     const { buffer } = wasm_memory();
     const words = new Uint32Array(buffer, this.points.pointer(), this.points.length * WORDS);
     const coordinates = new Float32Array(buffer, words.byteOffset, words.length);
+    const r = this.radius * this.style.size;
+    const inside = {
+      [Shape.Dot]: (dx, dy) => dx * dx + dy * dy <= r * r,
+      [Shape.Square]: (dx, dy) => Math.abs(dx) <= r && Math.abs(dy) <= r,
+      // Pointy-top: r is the distance from the center to every side.
+      [Shape.Hexagon]: (dx, dy) => Math.abs(dx) <= r && Math.abs(dx) / 2 + Math.abs(dy) * Math.sqrt(3) / 2 <= r,
+    }[this.style.shape];
     // Test only on click, in reverse drawing order so the top visible dot wins.
     for (let i = words.length - WORDS; i >= 0; i -= WORDS) {
-      const dx = x - coordinates[i], dy = y - coordinates[i + 1];
-      if (dx * dx + dy * dy > this.radius * this.radius) continue;
+      if (!inside(x - coordinates[i], y - coordinates[i + 1])) continue;
       const metadata = words[i + 3], flags = metadata & 255, divisors = metadata >>> 8;
       const hidden = divisors !== 1
         ? this.hidden & HIDE.composite

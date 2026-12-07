@@ -24,6 +24,32 @@ pub enum Layout {
     Grid30,
 }
 
+// What every number is drawn as. Its radius is half its width: the circle's radius, half the
+// square's side, or the hexagon's apothem. Hexagons are pointy-top, with vertical sides.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Dot,
+    Square,
+    Hexagon,
+}
+
+// The shape of a layout's cells, or dots where numbers have no cells.
+#[wasm_bindgen]
+pub fn auto_shape(layout: Layout) -> Shape {
+    match layout {
+        Layout::Ulam | Layout::Klauber | Layout::Grid6 | Layout::Grid30 => Shape::Square,
+        Layout::Hexagon => Shape::Hexagon,
+        Layout::Sacks | Layout::Sunflower | Layout::Polar => Shape::Dot,
+    }
+}
+
+// Whether full-size shapes fill the layout's cells edge to edge without overlapping.
+#[wasm_bindgen]
+pub fn fills_cells(layout: Layout, shape: Shape) -> bool {
+    shape != Shape::Dot && shape == auto_shape(layout)
+}
+
 // Where a layout puts each number, in view units with y pointing down.
 pub(crate) struct Geometry {
     layout: Layout,
