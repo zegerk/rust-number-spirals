@@ -3,6 +3,7 @@ import svgPanZoom from "svg-pan-zoom";
 import { HIDE, PointLayer } from './point-layer.js';
 import { initExport } from './export.js';
 import { nextTask } from './tasks.js';
+import { PrimeGapOverlay, PRIME_GAP_CATEGORIES } from './prime-gaps.js';
 
 const generateButton = document.getElementById('generate');
 const exportButton = document.getElementById('export-open');
@@ -30,11 +31,15 @@ const layoutParameterHint = document.getElementById('layout-parameter-hint');
 const shapeSelect = document.getElementById('shape');
 const sizeInput = document.getElementById('size');
 const sizeValue = document.getElementById('size-value');
+const primeGapToggle = document.getElementById('toggle-prime-gaps');
+const primeGapCategories = document.getElementById('prime-gap-categories');
 // Colors for the color-<key> classes of SVG shapes.
 const dotColors = document.head.appendChild(document.createElement('style'));
 const MAX_DOT_DIAMETER = 300;
 let panZoom;
 let pointLayer;
+const primeGapOverlay = new PrimeGapOverlay(container);
+const highlightedGaps = new Set();
 // The spiral on display, with the shape and size it was drawn with.
 let shown;
 let layoutParameter = 0;
@@ -73,7 +78,8 @@ function setGenerating(value) {
   generating = value;
   for (const control of [
     generateButton, layoutSelect, ...presets, layoutParameterRange, layoutParameterNumber,
-    layoutParameterReset, ...layoutParameterPresets.children,
+    layoutParameterReset, ...layoutParameterPresets.children, primeGapToggle,
+    ...primeGapCategories.children,
   ]) {
     control.disabled = value;
   }
@@ -102,6 +108,7 @@ async function generateNumberSpiral() {
   label.textContent = 'Preparing spiral...';
   let spiral;
   let nextLayer;
+  let gapSegments;
   try {
     await afterPaint();
     spiral = new wasm.Spiral(n, layout, style.shape, style.size, parameter);
@@ -130,6 +137,7 @@ async function generateNumberSpiral() {
       if (spiral.remaining) await nextTask();
     }
 
+    if (!nextLayer) gapSegments = spiral.prime_gaps();
     label.textContent = 'Displaying spiral...';
     await afterPaint();
     if (panZoom) panZoom.destroy();
@@ -141,11 +149,16 @@ async function generateNumberSpiral() {
     } else {
       container.replaceChildren(svg);
     }
-    shown = { n, layout, parameter, radius: spiral.radius, svg, viewport, ...style };
+    shown = { n, layout, parameter, radius: spiral.radius, svg, viewport, gapSegments, ...style };
+    primeGapOverlay.setSource(pointLayer ? { points: pointLayer.points } : { segments: gapSegments });
+    primeGapOverlay.setVisible(primeGapToggle.checked);
     applyColors();
     panZoom = svgPanZoom(svg, {
       viewportSelector: viewport,
-      onUpdatedCTM: matrix => { if (nextLayer) nextLayer.move(matrix); },
+      onUpdatedCTM: matrix => {
+        if (nextLayer) nextLayer.move(matrix);
+        primeGapOverlay.move(matrix);
+      },
     });
     fitView();
     updateToggles();
@@ -199,6 +212,7 @@ function fitView() {
   panZoom.resize();
   panZoom.fit();
   panZoom.center();
+  primeGapOverlay.move(shown.viewport.getCTM());
   updateMaximumZoom(shown.radius);
 }
 
@@ -706,6 +720,7 @@ function applyLayoutParameter() {
   if (pointLayer) {
     pointLayer.relayout(shown.n, shown.layout, shown.parameter, radius => {
       shown.radius = radius;
+      primeGapOverlay.refresh();
       updateMaximumZoom(radius);
       parameterBusy = false;
       updateExportButton();
@@ -717,9 +732,12 @@ function applyLayoutParameter() {
   try {
     shown.viewport.innerHTML = spiral.next_batch(spiral.remaining);
     shown.radius = spiral.radius;
+    shown.gapSegments = spiral.prime_gaps();
   } finally {
     spiral.free();
   }
+  primeGapOverlay.setSource({ segments: shown.gapSegments });
+  primeGapOverlay.move(shown.viewport.getCTM());
   applySvgVisibility();
   updateMaximumZoom(shown.radius);
   parameterBusy = false;
@@ -793,12 +811,43 @@ function updateToggles() {
   } else {
     applySvgVisibility();
   }
+  primeGapOverlay.setHidden(primeHiddenMask());
 }
 
 toggleConfig.forEach(({ id }) => {
   document.getElementById(id).addEventListener('change', () => {
     updateToggles();
   });
+});
+
+function primeHiddenMask() {
+  let hidden = 0;
+  for (const { id, className } of toggleConfig) {
+    if (!document.getElementById(id).checked) hidden |= HIDE[className];
+  }
+  return hidden;
+}
+
+for (const { gap, label, color } of PRIME_GAP_CATEGORIES) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'chip gap-chip';
+  button.textContent = label;
+  button.style.setProperty('--gap-color', color);
+  button.dataset.gap = gap;
+  button.setAttribute('aria-label', gap === 12 ? 'Highlight gaps of 12 or more' : `Highlight gaps of ${gap}`);
+  button.setAttribute('aria-pressed', 'false');
+  button.addEventListener('click', () => {
+    if (highlightedGaps.has(gap)) highlightedGaps.delete(gap);
+    else highlightedGaps.add(gap);
+    button.setAttribute('aria-pressed', String(highlightedGaps.has(gap)));
+    primeGapOverlay.setHighlights(highlightedGaps);
+  });
+  primeGapCategories.append(button);
+}
+
+primeGapToggle.addEventListener('change', () => {
+  primeGapOverlay.setVisible(primeGapToggle.checked);
 });
 
 /**

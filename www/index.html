@@ -483,6 +483,39 @@
         font-size: 12px;
       }
 
+      .gap-controls {
+        min-width: 0;
+      }
+
+      .gap-categories {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 4px 0 8px;
+      }
+
+      .gap-chip {
+        display: inline-flex;
+        flex: 1 0 48px;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        padding: 0 6px;
+      }
+
+      .gap-chip::before {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--gap-color);
+        content: "";
+      }
+
+      .gap-chip[aria-pressed="true"] {
+        border-color: var(--gap-color);
+        color: var(--gap-color);
+      }
+
       .layer {
         display: flex;
         align-items: center;
@@ -732,8 +765,18 @@
 
       #prime-numbers-svg {
         position: relative;
+        z-index: 3;
         width: 100%;
         height: 100%;
+      }
+
+      #svg-container > canvas.prime-gap-overlay {
+        position: absolute;
+        z-index: 0;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
       }
 
       /* Antialiased shapes that share an edge leave a faint seam between them. */
@@ -743,6 +786,7 @@
 
       #svg-container > canvas.point-mipmap {
         position: absolute;
+        z-index: 1;
         top: 0;
         left: 0;
         transform-origin: 0 0;
@@ -753,6 +797,7 @@
 
       #svg-container > canvas.point-detail {
         position: absolute;
+        z-index: 2;
         top: 0;
         left: 0;
         width: 100%;
@@ -1135,6 +1180,18 @@
           </svg>
           Export for print…
         </button>
+      </section>
+
+      <section class="section" aria-labelledby="prime-gaps-title">
+        <h2 class="section-title" id="prime-gaps-title">Prime gaps</h2>
+        <div class="gap-controls">
+          <label class="layer">
+            <input type="checkbox" id="toggle-prime-gaps">
+            <span class="layer-name">Consecutive-prime links</span>
+          </label>
+          <div class="gap-categories" id="prime-gap-categories" role="group" aria-label="Highlight consecutive prime gaps"></div>
+          <p class="hint">Faint lines connect each prime to the next. Select gap sizes to highlight; the first gap is 2–3.</p>
+        </div>
       </section>
 
       <section class="section">

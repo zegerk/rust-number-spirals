@@ -95,7 +95,8 @@ export class PointLayer {
   }
 
   syncCanvases() {
-    this.container.replaceChildren(...this.levels.map(level => level.canvas), this.detail.canvas, this.svg);
+    const overlays = [...this.container.querySelectorAll(':scope > canvas.prime-gap-overlay')];
+    this.container.replaceChildren(...this.levels.map(level => level.canvas), this.detail.canvas, ...overlays, this.svg);
   }
 
   append(spiral) {

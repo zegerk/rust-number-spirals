@@ -70,6 +70,10 @@ have none of the listed types.
 (such as 5 and 11, even though 7 lies between them). An **emirp** reads as a
 different prime when its decimal digits are reversed, like 13 and 31; 11 does
 not qualify. Partners need not be within the displayed range.
+Enable **Consecutive-prime links** to connect each prime to the next one.
+Select gap sizes to highlight them; gap 12 groups all gaps of 12 or more.
+Only links whose two primes are visible are drawn. This overlay is for the
+viewer and is not included in print exports.
 
 The Layout menu places the numbers in different patterns. Changing it rebuilds
 the picture, and the choice is remembered in local storage. Sunflower, Polar,

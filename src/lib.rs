@@ -243,6 +243,32 @@ impl Spiral {
         }
     }
 
+    // Consecutive prime gap segments: x1, y1, flags1, x2, y2, flags2, gap.
+    pub fn prime_gaps(&self) -> Vec<f32> {
+        let mut gaps = Vec::new();
+        let mut previous = None;
+        for number in 2..=self.n {
+            if self.counts[number] != 1 {
+                continue;
+            }
+            let [x, y] = self.geometry.position(number).map(|value| value as f32);
+            let flags = prime_flags(number, &self.counts) as f32;
+            if let Some((previous_number, previous_x, previous_y, previous_flags)) = previous {
+                gaps.extend_from_slice(&[
+                    previous_x,
+                    previous_y,
+                    previous_flags,
+                    x,
+                    y,
+                    flags,
+                    (number - previous_number) as f32,
+                ]);
+            }
+            previous = Some((number, x, y, flags));
+        }
+        gaps
+    }
+
     pub fn next_batch(&mut self, max_dots: usize) -> String {
         let count = max_dots.min(self.remaining);
         let mut svg = String::with_capacity(count.checked_mul(320).expect("SVG size overflow"));
@@ -479,6 +505,31 @@ mod tests {
             let before = points.words.clone();
             points.relayout(1000, layout, LayoutParameter::default_value(layout));
             assert_eq!(before, points.words, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn prime_gap_segments_join_successive_primes_in_number_order() {
+        let spiral = Spiral::new_default(20, Layout::Sacks, Shape::Dot, 1.0);
+        let gaps = spiral.prime_gaps();
+        let primes = [2, 3, 5, 7, 11, 13, 17, 19];
+        assert_eq!(gaps.len(), (primes.len() - 1) * 7);
+        for (index, pair) in primes.windows(2).enumerate() {
+            let segment = &gaps[index * 7..index * 7 + 7];
+            let [x1, y1] = spiral.geometry.position(pair[0]).map(|value| value as f32);
+            let [x2, y2] = spiral.geometry.position(pair[1]).map(|value| value as f32);
+            assert_eq!(
+                segment,
+                [
+                    x1,
+                    y1,
+                    prime_flags(pair[0], &spiral.counts) as f32,
+                    x2,
+                    y2,
+                    prime_flags(pair[1], &spiral.counts) as f32,
+                    (pair[1] - pair[0]) as f32,
+                ]
+            );
         }
     }
 
